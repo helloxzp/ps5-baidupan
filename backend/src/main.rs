@@ -538,6 +538,7 @@ async fn run() -> anyhow::Result<()> {
         .route("/local-files", get(handlers::local_files::list_local_files))
         .route("/local-files/download", get(handlers::local_files::download_local_file))
         .route("/local-files/upload", axum::routing::put(handlers::local_files::upload_local_file))
+        .route("/local-files/rename", post(handlers::local_files::rename_local_file))
         .route(
             "/local-files/delete",
             post(handlers::local_files::delete_local_files),

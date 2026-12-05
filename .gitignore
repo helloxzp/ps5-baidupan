@@ -46,3 +46,4 @@ logs/
 Thumbs.db
 desktop.ini
 ps5/out/
+frontend/dist-gz/

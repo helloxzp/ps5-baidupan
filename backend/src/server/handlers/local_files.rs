@@ -146,6 +146,9 @@ async fn inside_download_dir(state: &AppState, path: &str) -> Option<std::path::
 #[derive(Debug, Deserialize)]
 pub struct DownloadLocalFileQuery {
     pub path: String,
+    /// 预览：不加附件头，浏览器直接显示
+    #[serde(default)]
+    pub inline: bool,
 }
 
 /// `GET /local-files/download?path=`：把文件发给浏览器（支持断点续传）。
@@ -161,6 +164,7 @@ pub async fn download_local_file(
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match tower_http::services::ServeFile::new(&path).try_call(req).await {
+        Ok(resp) if query.inline => resp.map(axum::body::Body::new),
         Ok(mut resp) => {
             let disposition = format!("attachment; filename*=UTF-8''{}", urlencoding::encode(&name));
             if let Ok(v) = disposition.parse() {
@@ -241,5 +245,40 @@ pub async fn upload_local_file(
             let _ = tokio::fs::remove_file(&temp).await;
             Json(ApiResponse::error(500, format!("上传失败: {e}")))
         }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameLocalFileRequest {
+    pub path: String,
+    pub new_name: String,
+}
+
+/// `POST /local-files/rename {path, new_name}`：同一文件夹内改名，不覆盖已有文件。
+pub async fn rename_local_file(
+    State(state): State<AppState>,
+    Json(req): Json<RenameLocalFileRequest>,
+) -> Json<ApiResponse<String>> {
+    let download_dir = state.config.read().await.download.download_dir.clone();
+    let download_dir = download_dir.canonicalize().unwrap_or(download_dir);
+    let Some(path) = inside_download_dir(&state, &req.path).await.filter(|p| *p != download_dir) else {
+        return Json(ApiResponse::error(400, "只能重命名下载目录里的文件".to_string()));
+    };
+    let name = req.new_name.trim();
+    let mut parts = std::path::Path::new(name).components();
+    let plain_name = matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None));
+    if !plain_name || name.contains('\\') {
+        return Json(ApiResponse::error(400, format!("文件名不合法: {name}")));
+    }
+    let target = path.with_file_name(name);
+    if target.exists() {
+        return Json(ApiResponse::error(409, format!("已存在同名文件: {name}")));
+    }
+    match std::fs::rename(&path, &target) {
+        Ok(()) => {
+            info!("重命名: {} -> {}", path.display(), target.display());
+            Json(ApiResponse::success(target.display().to_string()))
+        }
+        Err(e) => Json(ApiResponse::error(500, format!("重命名失败: {e}"))),
     }
 }

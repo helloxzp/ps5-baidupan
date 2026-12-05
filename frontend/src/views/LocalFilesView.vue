@@ -116,29 +116,28 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="220">
+        <el-table-column label="操作" :width="actionColumnWidth" fixed="right" align="right" header-align="center">
           <template #default="{ row }">
-            <el-button
-                v-if="row.entryType === 'file'"
-                size="small"
-                plain
-                @click.stop="downloadLocalFile(row.path)"
-            >下载</el-button>
-            <el-button
-                v-if="row.entryType === 'file' && isArchiveName(row.name)"
-                size="small"
-                :type="extracting[row.path] ? 'warning' : 'primary'"
-                plain
-                @click.stop="handleExtract(row)"
-            >{{ extractLabel(row) }}</el-button>
-            <el-button
-                v-if="row.entryType === 'file' && isPkgName(row.name)"
-                size="small"
-                type="success"
-                plain
-                :loading="installing === row.path"
-                @click.stop="handleInstall(row)"
-            >安装</el-button>
+            <div class="row-actions">
+              <el-button v-if="row.entryType === 'file'" type="primary" size="small" @click.stop="downloadLocalFile(row.path)">下载</el-button>
+              <el-button v-if="previewKind(row)" type="info" size="small" @click.stop="openPreview(row)">预览</el-button>
+              <el-button
+                  v-if="row.entryType === 'file' && isArchiveName(row.name)"
+                  :type="extracting[row.path] ? 'warning' : 'primary'"
+                  size="small"
+                  plain
+                  @click.stop="handleExtract(row)"
+              >{{ extractLabel(row) }}</el-button>
+              <el-button
+                  v-if="row.entryType === 'file' && isPkgName(row.name)"
+                  type="success"
+                  size="small"
+                  :loading="installing === row.path"
+                  @click.stop="handleInstall(row)"
+              >安装</el-button>
+              <el-button type="warning" size="small" @click.stop="handleRename(row)">重命名</el-button>
+              <el-button type="danger" size="small" @click.stop="confirmDelete([row])">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -175,27 +174,22 @@
                 <span>{{ formatTime(item.updatedAt) }}</span>
               </div>
             </div>
-            <el-button
-                v-if="item.entryType === 'file'"
-                size="small"
-                plain
-                @click.stop="downloadLocalFile(item.path)"
-            >下载</el-button>
-            <el-button
-                v-if="item.entryType === 'file' && isArchiveName(item.name)"
-                size="small"
-                :type="extracting[item.path] ? 'warning' : 'primary'"
-                plain
-                @click.stop="handleExtract(item)"
-            >{{ extractLabel(item) }}</el-button>
-            <el-button
-                v-if="item.entryType === 'file' && isPkgName(item.name)"
-                size="small"
-                type="success"
-                plain
-                :loading="installing === item.path"
-                @click.stop="handleInstall(item)"
-            >安装</el-button>
+            <span v-if="extracting[item.path]" class="card-progress">{{ extractLabel(item) }}</span>
+            <el-dropdown trigger="click" @command="(cmd: string) => handleCardCommand(cmd, item)" @click.stop>
+              <el-button text circle @click.stop><el-icon><MoreFilled /></el-icon></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="item.entryType === 'file'" command="download">下载</el-dropdown-item>
+                  <el-dropdown-item v-if="previewKind(item)" command="preview">预览</el-dropdown-item>
+                  <el-dropdown-item v-if="item.entryType === 'file' && isArchiveName(item.name)" command="extract">
+                    {{ extracting[item.path] ? '取消解压' : '解压' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="item.entryType === 'file' && isPkgName(item.name)" command="install">安装到本机</el-dropdown-item>
+                  <el-dropdown-item command="rename">重命名</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </div>
       </div>
@@ -212,6 +206,28 @@
       <!-- 空状态 -->
       <el-empty v-if="!loading && fileList.length === 0" description="当前目录为空"/>
     </div>
+
+    <el-dialog v-model="preview.visible" :width="isMobile ? '95%' : '70%'" destroy-on-close class="preview-dialog">
+      <template #header>
+        <div class="preview-header">
+          <div class="preview-header__icon" :class="`is-${preview.kind}`">
+            <el-icon :size="20"><Picture v-if="preview.kind === 'image'" /><Document v-else /></el-icon>
+          </div>
+          <div class="preview-header__info">
+            <div class="preview-header__name" :title="preview.name">{{ preview.name }}</div>
+            <div class="preview-header__meta">{{ formatFileSize(preview.size) }} · {{ preview.kind === 'image' ? '图片' : '文本' }}</div>
+          </div>
+          <el-button type="primary" size="small" class="preview-header__action" @click="downloadLocalFile(preview.path)">
+            <el-icon><Download /></el-icon><span>下载</span>
+          </el-button>
+        </div>
+      </template>
+      <div v-loading="preview.loading" class="preview-body">
+        <img v-if="preview.kind === 'image'" :src="preview.url" :alt="preview.name" class="preview-image" />
+        <pre v-else class="preview-text">{{ preview.text }}</pre>
+      </div>
+      <div v-if="preview.truncated" class="preview-note">文件较大，只显示前 1 MB</div>
+    </el-dialog>
 
     <div
         v-if="isMobile && selectedFiles.length > 0"
@@ -239,7 +255,7 @@
 import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, uploadLocalFile, downloadLocalFile, startExtract, listArchiveJobs, cancelArchiveJob,
+  listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, uploadLocalFile, downloadLocalFile, renameLocalFile, localFileUrl, startExtract, listArchiveJobs, cancelArchiveJob,
   type ArchiveJob, type FileEntry, type SortField, type SortOrder,
 } from '@/api/localFiles'
 import { formatFileSize, formatTime } from '@/api/filesystem'
@@ -385,13 +401,18 @@ function clearMobileSelection() {
   selectedFiles.value = []
 }
 
-async function handleBatchDelete() {
+function handleBatchDelete() {
   if (selectedFiles.value.length === 0) return
-  const count = selectedFiles.value.length
-  const paths = selectedFiles.value.map(f => f.path)
+  confirmDelete(selectedFiles.value)
+}
+
+async function confirmDelete(items: FileEntry[]) {
+  const count = items.length
+  const paths = items.map(f => f.path)
+  const what = count === 1 ? `「${items[0].name}」` : `选中的 ${count} 个文件/文件夹`
   try {
     await ElMessageBox.confirm(
-        `确定要删除选中的 ${count} 个文件/文件夹吗？此操作不可恢复！`,
+        `确定要删除${what}吗？此操作不可恢复！`,
         '确认删除',
         {
           confirmButtonText: '删除',
@@ -543,6 +564,93 @@ function enqueueUploads(files: File[]) {
   }
 }
 
+// ===== 预览（图片 / 文本） =====
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i
+const TEXT_EXT = /\.(txt|log|md|json|xml|ya?ml|toml|ini|conf|cfg|csv|nfo|srt|ass|vtt|sh|py|js|ts|html?|css|bat|lua)$/i
+const PREVIEW_LIMIT = 1024 * 1024
+
+function previewKind(row: FileEntry): 'image' | 'text' | null {
+  if (row.entryType !== 'file') return null
+  if (IMAGE_EXT.test(row.name)) return 'image'
+  if (TEXT_EXT.test(row.name)) return 'text'
+  return null
+}
+
+const preview = reactive({ visible: false, loading: false, name: '', path: '', size: 0, kind: 'text' as 'image' | 'text', url: '', text: '', truncated: false })
+
+async function openPreview(row: FileEntry) {
+  const kind = previewKind(row)
+  if (!kind) return
+  Object.assign(preview, { visible: true, name: row.name, path: row.path, size: row.size ?? 0, kind, url: localFileUrl(row.path, true), text: '', truncated: false })
+  if (kind === 'image') return
+  preview.loading = true
+  try {
+    const resp = await fetch(preview.url, { headers: { Range: `bytes=0-${PREVIEW_LIMIT - 1}` } })
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    const bytes = await resp.arrayBuffer()
+    preview.truncated = (row.size ?? 0) > PREVIEW_LIMIT
+    // UTF-8 解不通（乱码多）就按 GBK
+    const utf8 = new TextDecoder('utf-8').decode(bytes)
+    const bad = (utf8.match(/\uFFFD/g) || []).length
+    preview.text = bad > 10 ? new TextDecoder('gbk').decode(bytes) : utf8
+  } catch (error: any) {
+    preview.text = `读取失败：${error.message || error}`
+  } finally {
+    preview.loading = false
+  }
+}
+
+// ===== 重命名 =====
+async function handleRename(row: FileEntry) {
+  let value: string
+  try {
+    ({ value } = await ElMessageBox.prompt('新名称', '重命名', {
+      inputValue: row.name,
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      inputValidator: (v: string) => (v.trim() && !/[\\/]/.test(v) ? true : '名称不能为空，也不能包含 / 或 \\'),
+    }))
+  } catch {
+    return
+  }
+  if (value.trim() === row.name) return
+  try {
+    await renameLocalFile(row.path, value.trim())
+    ElMessage.success('已重命名')
+    refreshFileList()
+  } catch (error: any) {
+    ElMessage.error(error.message || '重命名失败')
+  }
+}
+
+// 操作列宽度 = 当前列表里按钮最多那一行的实际宽度
+// （小按钮 = 12px/字 + 左右内边距和边框 24px，按钮间距 8px，单元格内边距 24px，再留 16px 余量）
+function actionLabels(row: FileEntry): string[] {
+  const labels: string[] = []
+  if (row.entryType === 'file') labels.push('下载')
+  if (previewKind(row)) labels.push('预览')
+  if (row.entryType === 'file' && isArchiveName(row.name)) labels.push('解压中')
+  if (row.entryType === 'file' && isPkgName(row.name)) labels.push('安装')
+  labels.push('重命名', '删除')
+  return labels
+}
+const actionColumnWidth = computed(() => {
+  const widest = Math.max(0, ...fileList.value.map(row => {
+    const labels = actionLabels(row)
+    return labels.reduce((w, l) => w + l.length * 12 + 24, 0) + (labels.length - 1) * 8
+  }))
+  return Math.max(widest + 40, 80)
+})
+
+function handleCardCommand(cmd: string, item: FileEntry) {
+  if (cmd === 'download') downloadLocalFile(item.path)
+  else if (cmd === 'preview') openPreview(item)
+  else if (cmd === 'extract') handleExtract(item)
+  else if (cmd === 'install') handleInstall(item)
+  else if (cmd === 'rename') handleRename(item)
+  else if (cmd === 'delete') confirmDelete([item])
+}
+
 // ===== 安装 pkg 到本机 =====
 const installing = ref('')
 
@@ -574,10 +682,119 @@ onUnmounted(() => clearInterval(pollTimer))
 </script>
 
 <script lang="ts">
-export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload } from '@element-plus/icons-vue'
+export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFilled, Picture, Download } from '@element-plus/icons-vue'
 </script>
 
 <style scoped lang="scss">
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+
+  .el-button + .el-button {
+    margin-left: 0;
+  }
+}
+
+.card-progress {
+  font-size: 12px;
+  color: var(--el-color-warning);
+  flex-shrink: 0;
+}
+
+.preview-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding-right: 32px; // 给右上角的关闭按钮留位置
+
+  &__icon {
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--el-color-primary);
+    background: var(--el-color-primary-light-9);
+
+    &.is-image {
+      color: var(--el-color-success);
+      background: var(--el-color-success-light-9);
+    }
+  }
+
+  &__info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__name {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--el-text-color-primary);
+    line-height: 22px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__meta {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+  }
+
+  &__action {
+    flex-shrink: 0;
+
+    .el-icon {
+      margin-right: 4px;
+    }
+  }
+}
+
+.preview-body {
+  min-height: 160px;
+  max-height: 70vh;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  padding: 16px;
+}
+
+.preview-image {
+  max-width: 100%;
+  max-height: calc(70vh - 32px);
+  border-radius: 4px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+}
+
+.preview-text {
+  align-self: stretch;
+  width: 100%;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--el-text-color-primary);
+  margin: 0;
+}
+
+.preview-note {
+  margin-top: 8px;
+  text-align: center;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
 .upload-list {
   padding: 8px 20px;
   border-bottom: 1px solid #e0e0e0;

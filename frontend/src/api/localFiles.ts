@@ -133,16 +133,31 @@ export async function uploadLocalFile(
     }
 }
 
-/** 让浏览器直接下载（大文件不经过内存）；直接打开链接带不了 Authorization 头，令牌放进 Cookie */
-export function downloadLocalFile(path: string): void {
+/**
+ * 文件地址（下载 / 预览）。浏览器直接打开链接、<img> 都带不了 Authorization 头，
+ * 所以先把令牌写进只对 /api/v1/local-files 生效的 Cookie。
+ */
+export function localFileUrl(path: string, inline = false): string {
     const token = localStorage.getItem(WEB_AUTH_ACCESS_TOKEN_KEY)
     if (token) {
         document.cookie = `${WEB_AUTH_ACCESS_TOKEN_KEY}=${token}; path=/api/v1/local-files; SameSite=Strict`
     }
+    return `/api/v1/local-files/download?path=${encodeURIComponent(path)}${inline ? '&inline=true' : ''}`
+}
+
+/** 让浏览器直接下载（大文件不经过内存） */
+export function downloadLocalFile(path: string): void {
     const a = document.createElement('a')
-    a.href = `/api/v1/local-files/download?path=${encodeURIComponent(path)}`
+    a.href = localFileUrl(path)
     a.download = ''
     document.body.appendChild(a)
     a.click()
     a.remove()
+}
+
+export async function renameLocalFile(path: string, newName: string): Promise<void> {
+    const response = await apiClient.post<ApiResponse<string>>('/local-files/rename', { path, new_name: newName })
+    if (response.data.code !== 0) {
+        throw new Error(response.data.message || '重命名失败')
+    }
 }

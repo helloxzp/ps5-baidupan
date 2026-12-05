@@ -239,7 +239,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="280" fixed="right">
+        <el-table-column label="操作" width="210" fixed="right" align="right" header-align="center">
           <template #default="{ row }">
             <!-- 分享按钮 -->
             <el-button

@@ -45,9 +45,11 @@ ps5/build.sh
 - 安装 pkg（`backend/src/server/handlers/pkg.rs`）：本地文件页 .pkg 旁有「安装」按钮。payload 在
   `http://127.0.0.1:<端口>/pkg-serve/<随机令牌>.pkg` 上提供文件，交给系统 `sceAppInstUtilInstallByPackage`，
   由主机在后台安装（进度看主机通知），安装完成前不要退出 payload。
-- 本地文件页可上传（按钮或拖拽，流式写盘、不覆盖同名文件）和下载到浏览器（支持断点续传）。
-- 内存：PS5 版用 LTO + `opt-level=s` 编译（ELF 加载器会把整个程序留在内存里，体积小一半，空闲内存约 34 MiB），
-  tokio 工作线程固定 4 个。
+- 本地文件页可上传（按钮或拖拽，流式写盘、不覆盖同名文件）、下载到浏览器（支持断点续传）、
+  预览图片和文本（文本只读前 1 MB，自动识别 UTF-8 / GBK）、重命名、删除。
+- 内存：PS5 版用 LTO + `opt-level=s` 编译（ELF 加载器会把整个程序留在内存里），网页 gzip 后打包，
+  tokio 工作线程固定 4 个；Sony 的 malloc 不会归还释放的内存，所以 256 KB 以上的块直接 mmap/munmap。
+  空闲约 32 MiB，下载后约 35 MiB；每次传输结束日志里记一行「堆内存（传输结束）」。
 
 ## 已知限制
 

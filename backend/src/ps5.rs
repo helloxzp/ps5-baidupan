@@ -14,18 +14,29 @@ pub extern "C" fn _Unwind_FindEnclosingFunction(pc: *mut core::ffi::c_void) -> *
     pc
 }
 
-static FRONTEND: include_dir::Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/../frontend/dist");
+/// frontend/dist with every file gzipped (ps5/build.sh), served as Content-Encoding: gzip.
+static FRONTEND: include_dir::Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/../frontend/dist-gz");
 
 /// Router fallback: the embedded web UI. Unknown paths get index.html, since the
 /// Vue app does its own routing (same as ServeDir + not_found_service upstream).
 pub async fn serve_frontend(uri: axum::http::Uri) -> axum::response::Response {
     use axum::response::IntoResponse;
     let path = uri.path().trim_start_matches('/');
-    let file = FRONTEND.get_file(path).or_else(|| FRONTEND.get_file("index.html"));
+    let (name, file) = match FRONTEND.get_file(format!("{path}.gz")) {
+        Some(f) => (path, Some(f)),
+        None => ("index.html", FRONTEND.get_file("index.html.gz")),
+    };
     match file {
         Some(file) => {
-            let mime = mime_guess::from_path(file.path()).first_or_octet_stream();
-            ([(axum::http::header::CONTENT_TYPE, mime.to_string())], file.contents()).into_response()
+            let mime = mime_guess::from_path(name).first_or_octet_stream();
+            (
+                [
+                    (axum::http::header::CONTENT_TYPE, mime.to_string()),
+                    (axum::http::header::CONTENT_ENCODING, "gzip".to_string()),
+                ],
+                file.contents(),
+            )
+                .into_response()
         }
         None => axum::http::StatusCode::NOT_FOUND.into_response(),
     }
@@ -166,18 +177,114 @@ extern "C" {
     fn sceSystemServicePowerTick() -> libc::c_int;
 }
 
+// Sony's malloc keeps freed memory and has no trim for the main heap: after a download
+// ~5 MB of freed buffers stayed with the process for good. Large blocks therefore come
+// straight from mmap and go back with munmap; small ones still use malloc.
+struct ReturningAlloc;
+
+const BIG: usize = 256 * 1024;
+const PAGE: usize = 4096;
+
+fn is_big(l: std::alloc::Layout) -> bool {
+    l.size() >= BIG && l.align() <= PAGE
+}
+
+unsafe impl std::alloc::GlobalAlloc for ReturningAlloc {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        if !is_big(l) {
+            return std::alloc::System.alloc(l);
+        }
+        let p = libc::mmap(
+            std::ptr::null_mut(),
+            l.size(),
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        );
+        if p == libc::MAP_FAILED { std::ptr::null_mut() } else { p.cast() }
+    }
+
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        if is_big(l) { self.alloc(l) } else { std::alloc::System.alloc_zeroed(l) } // mmap pages are zeroed
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        if is_big(l) {
+            libc::munmap(p.cast(), l.size());
+        } else {
+            std::alloc::System.dealloc(p, l)
+        }
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        let new = std::alloc::Layout::from_size_align_unchecked(new_size, l.align());
+        if !is_big(l) && !is_big(new) {
+            return std::alloc::System.realloc(p, l, new_size);
+        }
+        if is_big(l) && is_big(new) && l.size().div_ceil(PAGE) == new_size.div_ceil(PAGE) {
+            return p; // same pages
+        }
+        let q = self.alloc(new);
+        if !q.is_null() {
+            std::ptr::copy_nonoverlapping(p, q, l.size().min(new_size));
+            self.dealloc(p, l);
+        }
+        q
+    }
+}
+
+#[global_allocator]
+static ALLOC: ReturningAlloc = ReturningAlloc;
+
+/// Sony libc's malloc statistics (SceLibcMallocManagedSize, version 1).
+#[repr(C)]
+#[derive(Default)]
+struct MallocManagedSize {
+    size: u16,
+    version: u16,
+    reserved: u32,
+    max_system: usize,
+    current_system: usize,
+    max_inuse: usize,
+    current_inuse: usize,
+}
+
+#[link(name = "SceLibcInternal")]
+extern "C" {
+    fn malloc_stats_fast(stats: *mut MallocManagedSize) -> libc::c_int;
+}
+
+/// "heap in use / taken from the system": how much the allocator keeps after frees.
+fn log_heap(when: &str) {
+    let mut s = MallocManagedSize { size: std::mem::size_of::<MallocManagedSize>() as u16, version: 1, ..Default::default() };
+    if unsafe { malloc_stats_fast(&mut s) } == 0 {
+        let mb = |n: usize| n as f64 / 1048576.0;
+        tracing::info!(
+            "堆内存（{}）: 在用 {:.1} MB / 占用 {:.1} MB（峰值 {:.1} / {:.1}）",
+            when, mb(s.current_inuse), mb(s.current_system), mb(s.max_inuse), mb(s.max_system)
+        );
+    }
+}
+
 fn keep_awake_while_transferring() {
     use std::sync::atomic::Ordering;
     let rounds = &baidu_netdisk_rust::downloader::scheduler::TRANSFER_ROUNDS;
     std::thread::spawn(move || {
         let mut last = rounds.load(Ordering::Relaxed);
         let mut reported = false;
+        let mut active = false;
+        log_heap("启动");
         loop {
             std::thread::sleep(std::time::Duration::from_secs(30));
             let now = rounds.load(Ordering::Relaxed);
             if now == last {
+                if std::mem::take(&mut active) {
+                    log_heap("传输结束");
+                }
                 continue;
             }
+            active = true;
             last = now;
             let result = unsafe { sceSystemServicePowerTick() };
             if !reported {

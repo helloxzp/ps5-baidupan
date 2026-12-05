@@ -17,6 +17,10 @@ export CXXFLAGS_x86_64_sie_ps5_std="-include $here/stat11.h"
 
 # The payload embeds frontend/dist, so it must be built first.
 (cd "$here/../frontend" && npm ci --silent && npm run build --silent)
+# Embedded gzipped (served with Content-Encoding: gzip): 2.4 MB -> ~0.7 MB of payload RAM.
+rm -rf "$here/../frontend/dist-gz"
+cp -R "$here/../frontend/dist" "$here/../frontend/dist-gz"
+gzip -9 -n -r "$here/../frontend/dist-gz"
 
 cd "$here/../backend"
 # --wrap=connect: backend/src/ps5.rs asks for a 4 MiB receive buffer on every socket.
