@@ -1,0 +1,3 @@
+[submodule "ps5/ps5-rust"]
+	path = ps5/ps5-rust
+	url = https://github.com/neokuze/ps5-rust.git

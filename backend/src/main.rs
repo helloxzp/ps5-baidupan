@@ -1,3 +1,6 @@
+#[cfg(feature = "ps5")]
+mod ps5;
+
 use axum::{
     middleware,
     routing::{delete, get, post, put},
@@ -12,14 +15,16 @@ use baidu_netdisk_rust::{
     AppState,
 };
 use serde::Serialize;
+#[cfg(not(feature = "ps5"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use tower::ServiceBuilder;
 use tower_http::{
     cors::{Any, CorsLayer},
-    services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
+#[cfg(not(feature = "ps5"))]
+use tower_http::services::{ServeDir, ServeFile};
 use tracing::info;
 
 /// 智能检测前端资源目录
@@ -33,6 +38,7 @@ use tracing::info;
 /// 7. ./dist - 备选路径（手动部署）
 /// 8. {exe_dir}/frontend/dist - 相对于可执行文件的路径
 /// 9. {exe_dir}/frontend - 相对于可执行文件的 GitHub 打包路径
+#[cfg(not(feature = "ps5"))]
 fn detect_frontend_dir() -> PathBuf {
     let mut candidates = vec![
         // 1. 开发环境标准路径
@@ -257,6 +263,20 @@ async fn shutdown_signal() -> &'static str {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "ps5")]
+    ps5::init();
+    let result = run().await;
+    // A payload that returns an error just disappears; say why on screen.
+    #[cfg(feature = "ps5")]
+    match &result {
+        Ok(()) => ps5::stopped(),
+        Err(e) => ps5::failed(e),
+    }
+    result
+}
+
+async fn run() -> anyhow::Result<()> {
+
     // 🔥 先尝试加载日志配置，失败时使用默认配置
     let log_config = load_log_config().await;
 
@@ -321,6 +341,20 @@ async fn main() -> anyhow::Result<()> {
                             .await;
                     }
                 }
+            }
+        }
+    }
+
+    // The PS5 build exists to be reached from the LAN. Configs written by earlier
+    // builds carry upstream's non-Docker default 127.0.0.1: move them to 0.0.0.0 once,
+    // so the settings page shows what is actually used.
+    #[cfg(feature = "ps5")]
+    {
+        let mut cfg = app_state.config.write().await;
+        if cfg.server.host == "127.0.0.1" {
+            cfg.server.host = "0.0.0.0".to_string();
+            if let Err(e) = cfg.save_to_file(baidu_netdisk_rust::config::APP_CONFIG_PATH).await {
+                tracing::warn!("保存监听地址 0.0.0.0 失败（本次仍按 0.0.0.0 监听）: {}", e);
             }
         }
     }
@@ -745,6 +779,10 @@ async fn main() -> anyhow::Result<()> {
             get(handlers::system::get_open_folder_capability)
                 .post(handlers::system::open_local_folder),
         )
+        // 系统管理：清除日志 / 停止运行
+        .route("/system/logs", get(handlers::system::get_logs_info))
+        .route("/system/logs/clear", post(handlers::system::clear_logs))
+        .route("/system/shutdown", post(handlers::system::shutdown))
         // 🔥 自动备份全局触发配置 API
         .route(
             "/config/autobackup/trigger",
@@ -772,10 +810,14 @@ async fn main() -> anyhow::Result<()> {
     let web_auth_routes = web_auth::web_auth_routes(web_auth_state.clone());
 
     // 自动检测前端资源目录
+    // PS5 版的前端打包在 payload 里（见 ps5::serve_frontend），不找磁盘目录
+    #[cfg(not(feature = "ps5"))]
     let frontend_dir = detect_frontend_dir();
+    #[cfg(not(feature = "ps5"))]
     let index_html_path = frontend_dir.join("index.html");
 
     // 静态文件服务（前端资源）
+    #[cfg(not(feature = "ps5"))]
     let static_service =
         ServeDir::new(&frontend_dir).not_found_service(ServeFile::new(&index_html_path));
 
@@ -821,11 +863,18 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/v1", api_routes)
         .nest("/api/v1/web-auth", web_auth_routes)
         .route("/health", get(health_check))
-        .fallback_service(static_service)
-        .layer(middleware);
+        ;
+    // The PS5 payload serves the web UI from memory; elsewhere it comes from disk.
+    #[cfg(feature = "ps5")]
+    let app = app.fallback(ps5::serve_frontend);
+    #[cfg(not(feature = "ps5"))]
+    let app = app.fallback_service(static_service);
+    let app = app.layer(middleware);
 
     // 🔥 绑定端口并启动服务器
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    #[cfg(feature = "ps5")]
+    ps5::listening(config.server.port);
 
     // 🔥 所有管理器初始化完成后再打印日志，前端访问时一切就绪
     info!("服务器启动在: http://{}", addr);
@@ -836,9 +885,19 @@ async fn main() -> anyhow::Result<()> {
 
     // 🔥 使用 select! 监听关闭信号，支持优雅关闭
     // 携带对端地址：本机打开文件夹等接口需判断请求是否来自 loopback
-    let server = axum::serve(
+    #[cfg(not(feature = "ps5"))]
+    let server = std::future::IntoFuture::into_future(axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    ));
+    // PS5：待机唤醒后旧的监听 socket 失效（accept 报 os error 163），需要重新绑定
+    #[cfg(feature = "ps5")]
+    let server = ps5::serve_rebinding(
+        listener,
+        addr.clone(),
+        config.server.port,
+        app,
+        app_state.config.clone(),
     );
 
     tokio::select! {
@@ -849,6 +908,9 @@ async fn main() -> anyhow::Result<()> {
         }
         signal = shutdown_signal() => {
             info!("收到 {}，开始优雅关闭...", signal);
+        }
+        _ = handlers::system::SHUTDOWN_REQUESTED.notified() => {
+            info!("收到网页停止运行请求，开始优雅关闭...");
         }
     }
 

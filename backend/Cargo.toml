@@ -88,7 +88,7 @@ urlencoding = "2.1"
 regex = "1.12.2"
 
 # 系统信息（内存监控）
-sysinfo = "0.30"
+sysinfo = { version = "0.30", optional = true }
 
 # ZIP 打包
 zip = "0.6"
@@ -99,6 +99,18 @@ dunce = "1.0"
 # Unix 系统调用（获取 uid/gid、faccessat 权限检测）
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 libc = "0.2"
+
+# PS5 payload build (ps5/build.sh): glue that lets FreeBSD std run on the PS5
+ps5-std-rt = { path = "../ps5/ps5-rust/crates/ps5-std-rt", optional = true }
+ps5 = { path = "../ps5/ps5-rust/crates/ps5", features = ["notify"], optional = true }
+include_dir = { version = "0.7", optional = true }
+mime_guess = { version = "2.0.5", optional = true }
+
+[features]
+default = ["memory-stats"]
+# Process memory sampling; the PS5 build leaves it out (sysinfo needs libkvm/libprocstat).
+memory-stats = ["dep:sysinfo"]
+ps5 = ["dep:ps5-std-rt", "dep:ps5", "dep:include_dir", "dep:mime_guess"]
 
 [dev-dependencies]
 # 测试工具

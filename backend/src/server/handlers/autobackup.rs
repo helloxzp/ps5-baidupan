@@ -777,6 +777,8 @@ pub async fn get_watch_capability() -> ApiResult<Json<ApiResponse<WatchCapabilit
         "macos"
     } else if cfg!(target_os = "linux") {
         "linux"
+    } else if cfg!(target_os = "freebsd") {
+        "freebsd"
     } else {
         "unknown"
     };
@@ -788,6 +790,8 @@ pub async fn get_watch_capability() -> ApiResult<Json<ApiResponse<WatchCapabilit
         "FSEvents"
     } else if cfg!(target_os = "linux") {
         "inotify"
+    } else if cfg!(target_os = "freebsd") {
+        "kqueue"
     } else {
         "unknown"
     };
@@ -815,6 +819,9 @@ pub async fn get_watch_capability() -> ApiResult<Json<ApiResponse<WatchCapabilit
         }
         "macos" => {
             // macOS FSEvents 通常比较稳定
+        }
+        "freebsd" => {
+            // PS5 payload（FreeBSD std）走 kqueue，已在真机上实测可收到事件
         }
         _ => {
             available = false;

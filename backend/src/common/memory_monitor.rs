@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
+#[cfg(feature = "memory-stats")]
 use sysinfo::{Pid, System};
 
 /// 内存采样数据
@@ -78,8 +79,10 @@ pub struct MemoryMonitor {
     /// 峰值记录（字节）
     peak_usage: AtomicU64,
     /// 系统信息实例
+    #[cfg(feature = "memory-stats")]
     system: RwLock<System>,
     /// 当前进程 ID
+    #[cfg(feature = "memory-stats")]
     pid: Pid,
     /// 是否正在运行
     running: RwLock<bool>,
@@ -88,8 +91,11 @@ pub struct MemoryMonitor {
 impl MemoryMonitor {
     /// 创建新的内存监控器
     pub fn new(config: MemoryMonitorConfig) -> Self {
+        #[cfg(feature = "memory-stats")]
         let pid = Pid::from_u32(std::process::id());
+        #[cfg(feature = "memory-stats")]
         let mut system = System::new();
+        #[cfg(feature = "memory-stats")]
         system.refresh_process(pid);
 
         Self {
@@ -100,7 +106,9 @@ impl MemoryMonitor {
             absolute_threshold: config.absolute_threshold,
             samples: RwLock::new(VecDeque::with_capacity(config.max_samples)),
             peak_usage: AtomicU64::new(0),
+            #[cfg(feature = "memory-stats")]
             system: RwLock::new(system),
+            #[cfg(feature = "memory-stats")]
             pid,
             running: RwLock::new(false),
         }
@@ -140,6 +148,13 @@ impl MemoryMonitor {
     }
 
     /// 获取当前内存使用量（字节）
+    #[cfg(not(feature = "memory-stats"))]
+    pub fn current_usage(&self) -> u64 {
+        0 // ponytail: no process memory source without sysinfo; the monitor stays idle
+    }
+
+    /// 获取当前内存使用量（字节）
+    #[cfg(feature = "memory-stats")]
     pub fn current_usage(&self) -> u64 {
         let mut system = self.system.write();
         system.refresh_process(self.pid);

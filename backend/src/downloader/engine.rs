@@ -1326,10 +1326,16 @@ impl DownloadEngine {
             .tcp_nodelay(true) // 启用 TCP_NODELAY，减少延迟
             .redirect(reqwest::redirect::Policy::limited(10)); // 最多 10 次重定向
 
-        if force_http11 {
+        // PS5 版一律 HTTP/1.1：HTTP/2 会把所有线程复用到每个 CDN 节点的一条 TCP
+        // 连接上；改为每个线程一条独立连接（与 BDpan 的 curl 引擎一致）。
+        if force_http11 || cfg!(feature = "ps5") {
             // 🔥 HTTP/2 降级：强制使用 HTTP/1.1（触发原因是「连续零字节失败」，不限于 frame error）
             builder = builder.http1_only();
-            tracing::warn!("⚠ 下载客户端使用 HTTP/1.1 模式（HTTP/2 降级冷却期）");
+            if force_http11 {
+                tracing::warn!("⚠ 下载客户端使用 HTTP/1.1 模式（HTTP/2 降级冷却期）");
+            } else {
+                tracing::info!("下载客户端使用 HTTP/1.1（PS5：每个线程独立 TCP 连接）");
+            }
         } else {
             // HTTP/2 极致优化：大幅增加窗口以消除慢启动影响
             builder = builder

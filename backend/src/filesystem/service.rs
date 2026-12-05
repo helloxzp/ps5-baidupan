@@ -17,7 +17,22 @@ use super::types::*;
 /// 通过内核判断有效用户(effective uid/gid)是否对路径有写权限。
 /// 使用 faccessat + AT_EACCESS，自动覆盖 root、附加组(supplementary groups)、ACL 等情况，
 /// 避免手动解析权限位带来的误判。
-#[cfg(not(target_os = "windows"))]
+// PS5: faccessat(AT_EACCESS) has no faithful emulation there (no eaccess, and the
+// payload's real and effective ids differ), so it always says "no". Ask the
+// filesystem directly instead.
+#[cfg(feature = "ps5")]
+fn can_write_path(path: &Path) -> bool {
+    if path.is_dir() {
+        let probe = path.join(".bpr_write_probe");
+        let ok = fs::OpenOptions::new().write(true).create(true).open(&probe).is_ok();
+        let _ = fs::remove_file(&probe);
+        ok
+    } else {
+        fs::OpenOptions::new().append(true).open(path).is_ok()
+    }
+}
+
+#[cfg(all(not(target_os = "windows"), not(feature = "ps5")))]
 fn can_write_path(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
 

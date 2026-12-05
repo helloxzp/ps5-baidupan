@@ -8,7 +8,13 @@ use reqwest::Client;
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
+/// sign -> 后台长轮询得到的最新状态（见 QRCodeAuth::watched_status）
+static QR_WATCHES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, QRCodeStatus>>,
+> = std::sync::LazyLock::new(Default::default);
+
 /// 二维码登录客户端
+#[derive(Clone)]
 pub struct QRCodeAuth {
     client: Client,
     baiduid: std::sync::Arc<std::sync::Mutex<Option<String>>>, // 存储从 fetch_qrcode_sign 获取的 BAIDUID
@@ -420,6 +426,50 @@ impl QRCodeAuth {
         Ok(format!("data:image/png;base64,{}", base64_image))
     }
 
+    /// 前端轮询用：立即返回该 sign 的最新状态。
+    ///
+    /// 首次查询时为该 sign 启动唯一的后台长轮询（watch），之后只读缓存。
+    /// 以前每次前端轮询都直接去百度挂一个长连接：同一 sign 并发多个连接、
+    /// 前端 10 秒就放弃，扫码事件会落到已断开的连接上而丢失，接口也一直卡着。
+    /// 终态（成功/失败/过期）只交出一次，交出后移除。
+    pub async fn watched_status(&self, sign: &str) -> Result<QRCodeStatus> {
+        let mut watches = QR_WATCHES.lock().unwrap();
+        let status = match watches.get(sign) {
+            None => {
+                watches.insert(sign.to_string(), QRCodeStatus::Waiting);
+                let auth = self.clone();
+                let sign = sign.to_string();
+                tokio::spawn(async move { auth.watch(sign).await });
+                QRCodeStatus::Waiting
+            }
+            Some(QRCodeStatus::Waiting | QRCodeStatus::Scanned) => watches[sign].clone(),
+            Some(_) => watches.remove(sign).unwrap(),
+        };
+        Ok(status)
+    }
+
+    /// 一个 sign 的后台长轮询：串行请求百度，直到终态或 5 分钟（二维码早已过期）。
+    async fn watch(self, sign: String) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while std::time::Instant::now() < deadline {
+            let status = match self.poll_status(&sign).await {
+                Ok(status) => status,
+                Err(e) => {
+                    warn!("二维码状态轮询出错（继续）: {:#}", e);
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
+            let done = !matches!(status, QRCodeStatus::Waiting | QRCodeStatus::Scanned);
+            QR_WATCHES.lock().unwrap().insert(sign.clone(), status);
+            if done {
+                return;
+            }
+        }
+        // ponytail: 被前端放弃的 sign 留下一条 Expired（几十字节），进程重启才清
+        QR_WATCHES.lock().unwrap().insert(sign, QRCodeStatus::Expired);
+    }
+
     /// 轮询扫码状态
     ///
     /// 查询用户是否扫码及登录状态
@@ -435,12 +485,19 @@ impl QRCodeAuth {
             chrono::Utc::now().timestamp_millis()
         );
 
-        let resp = self
+        // channel/unicast 是长轮询：无事件时百度挂住约 30 秒才返回 {"errno":1}。
+        // 只由 watch() 串行调用（同一 sign 同时只有一个连接），40 秒兜底。
+        let resp = match self
             .client
             .get(&url)
+            .timeout(std::time::Duration::from_secs(40))
             .send()
             .await
-            .context("Failed to poll qrcode status")?;
+        {
+            Ok(resp) => resp,
+            Err(e) if e.is_timeout() => return Ok(QRCodeStatus::Waiting),
+            Err(e) => return Err(e).context("Failed to poll qrcode status"),
+        };
 
         // 打印响应头，查看是否有 Set-Cookie
         if let Some(cookies) = resp.headers().get("set-cookie") {

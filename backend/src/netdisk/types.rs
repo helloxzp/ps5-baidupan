@@ -619,7 +619,8 @@ pub struct ShareRecord {
     pub share_id: u64,
 
     /// 文件ID列表
-    #[serde(rename = "fsIds", default)]
+    // 部分分享记录（如文件已删除）返回 "fsIds": null，整页解析会因此失败
+    #[serde(rename = "fsIds", default, deserialize_with = "null_as_default")]
     pub fs_ids: Vec<i64>,
 
     /// 短链接
@@ -1457,5 +1458,16 @@ mod tests {
         let resp: ShareSetResponse =
             serde_json::from_str(r#"{"errno":13100,"show_msg":null}"#).unwrap();
         assert!(resp.error_reason().contains("绑定手机号"));
+    }
+}
+
+#[cfg(test)]
+mod share_record_null_fs_ids {
+    #[test]
+    fn null_fs_ids_parse_as_empty() {
+        let body = r#"{"errno":0,"count":2,"list":[{"shareId":1,"fsIds":null,"status":0,"public":0},{"shareId":2,"fsIds":[7],"status":0,"public":0}]}"#;
+        let r: super::ShareListResponse = serde_json::from_str(body).unwrap();
+        assert!(r.list[0].fs_ids.is_empty());
+        assert_eq!(r.list[1].fs_ids, vec![7]);
     }
 }

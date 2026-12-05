@@ -1,0 +1,51 @@
+# baidu-ps5：在越狱 PS5 上运行 BaiduPCS-Rust
+
+把 [BaiduPCS-Rust](https://github.com/komorebiCarry/BaiduPCS-Rust) 的后端编译成 PS5 payload，
+在局域网内用手机或电脑浏览器打开网页管理。PS5 编译目标和标准库适配来自
+[ps5-rust](https://github.com/neokuze/ps5-rust)（`ps5/ps5-rust` 子模块）。
+
+> 状态：能编译出 payload，**尚未在真机上验证**。
+
+## 编译
+
+需要：Linux、PS5 Payload SDK（`/opt/ps5-payload-sdk`，或设置 `PS5_PAYLOAD_SDK`）、
+`rustup toolchain install nightly-2026-10-18 --component rust-src`、Node.js。
+
+```sh
+git submodule update --init
+ps5/build.sh
+```
+
+产出：`ps5/out/baidu-ps5.elf`，网页前端已经打包在里面，只有这一个文件。
+
+## 安装和运行
+
+1. 每次开机：把 payload 发给 ELF 加载器（9021 端口）：
+
+   ```sh
+   /opt/ps5-payload-sdk/bin/prospero-deploy -h <PS5 IP> -p 9021 ps5/out/baidu-ps5.elf
+   ```
+
+   主机上会弹出 "baidu-ps5 started" 通知，里面就是网页地址（自动识别的局域网 IP）。
+2. 在同一局域网的手机或电脑浏览器打开这个地址，扫码登录即可。
+
+所有数据都在 `/data/baidu-ps5/` 下：配置 `config/app.toml`、默认下载目录 `downloads/`、
+日志等（网页文件不落盘，直接从 payload 内存提供）。下载目录可以在网页的设置里改，比如改成 `/data/homebrew` 让 ShadowMount+ 自动安装镜像。
+
+## 与上游的差异
+
+- `backend/src/ps5.rs`：启动时切换工作目录到 `/data/baidu-ps5`，通知显示网页地址和崩溃信息；
+  前端编译时打包进 payload，从内存提供；补上 SDK 缺少的两个 libunwind 符号。
+- `memory-stats` 特性（默认开启）：PS5 版去掉 sysinfo（依赖 PS5 没有的 libkvm），内存监控始终为 0。
+- 下载提速（参考 BDpan 的下载引擎）：下载一律走 HTTP/1.1，每个线程一条独立 TCP 连接；
+  链接时 `--wrap=connect`，每个 socket 在连接前把接收缓冲从默认 64 KB 提到上限 512 KB（申请 4 MiB，内核压到 512 KB）。
+
+## 已知限制
+
+- 主机进入待机会冻结 payload，进行中的下载会中断。唤醒后（Wi-Fi 重连后也会）旧的监听 socket 失效
+  （accept 报 os error 163）。payload 默认每 5 秒请求一次自己的 `/health`，连续两次无响应就重新绑定端口，
+  并再弹一次 ready 通知。间隔在网页「设置 → 系统管理 → 端口自检间隔」里改，0 为关闭。
+  有下载或上传任务时 payload 每 30 秒重置一次系统的待机计时（`sceSystemServicePowerTick`，同 BDpan），
+  阻止自动待机；没有传输时照常待机。手动按电源键进入待机仍会中断下载。
+- payload 不常驻：每次开机都要重新发送。
+- 网页没有密码时，局域网内任何人都能访问：建议在设置里开启 Web 访问认证。

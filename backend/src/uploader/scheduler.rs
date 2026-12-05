@@ -588,6 +588,8 @@ impl UploadChunkScheduler {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
+                crate::downloader::scheduler::TRANSFER_ROUNDS
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
                 // 批量调度
                 let max_threads = max_global_threads.load(Ordering::SeqCst);

@@ -4025,7 +4025,8 @@ impl NetdiskClient {
         );
 
         let list_response: crate::netdisk::ShareListResponse =
-            serde_json::from_str(&response_text).context("解析分享列表响应失败")?;
+            serde_json::from_str(&response_text)
+                .map_err(|e| anyhow::anyhow!("解析分享列表响应失败: {}", e))?;
 
         if list_response.is_success() {
             info!(

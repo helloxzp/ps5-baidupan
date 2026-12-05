@@ -988,6 +988,54 @@
                   <NotificationSettingsSection v-model="formData.notification!" />
                 </div>
 
+                <!-- 系统管理 -->
+                <el-card id="section-system" class="setting-card" shadow="hover">
+                  <template #header>
+                    <div class="card-header">
+                      <el-icon :size="20" color="#f56c6c">
+                        <Operation />
+                      </el-icon>
+                      <span>系统管理</span>
+                    </div>
+                  </template>
+
+                  <div class="system-actions">
+                    <div class="system-action">
+                      <div>
+                        <div class="system-action-title">端口自检间隔（秒）</div>
+                        <div class="system-action-desc">
+                          仅 PS5 版：每隔几秒检查一次网页服务，连续两次无响应（待机唤醒、Wi-Fi 重连后）自动重新绑定端口；0 为关闭，保存设置后立即生效
+                        </div>
+                      </div>
+                      <el-input-number
+                          v-model="formData.server.listener_check_secs"
+                          :min="0"
+                          :max="300"
+                          :step="1"
+                          controls-position="right"
+                          style="width: 120px; flex-shrink: 0"
+                      />
+                    </div>
+                    <div class="system-action">
+                      <div>
+                        <div class="system-action-title">清除日志</div>
+                        <div class="system-action-desc">
+                          删除旧的日志文件，并清空当前日志
+                          <span v-if="logsInfo">（当前 {{ logsInfo.files }} 个文件，共 {{ formatFileSize(logsInfo.total_bytes) }}）</span>
+                        </div>
+                      </div>
+                      <el-button :icon="Delete" :loading="clearingLogs" @click="handleClearLogs">清除日志</el-button>
+                    </div>
+                    <div class="system-action">
+                      <div>
+                        <div class="system-action-title">停止运行</div>
+                        <div class="system-action-desc">保存数据后退出程序；之后需要重新启动程序才能再次访问</div>
+                      </div>
+                      <el-button type="danger" :loading="stopping" @click="handleShutdown">停止运行</el-button>
+                    </div>
+                  </div>
+                </el-card>
+
                 <!-- 关于信息 -->
                 <el-card id="section-about" class="setting-card" shadow="hover">
                   <template #header>
@@ -1129,6 +1177,8 @@ import {
 } from '@/utils/excludeRules'
 import { getExcludeRuleCapabilities, validateExcludeRules } from '@/api/shareSync'
 import { useConfigStore } from '@/stores/config'
+import { clearLogs, getLogsInfo, shutdownServer, type LogsInfo } from '@/api/system'
+import { formatFileSize } from '@/utils/fileUtils'
 import type { AppConfig, ProxyType, ProxyRuntimeStatus } from '@/api/config'
 import {
   getRecommendedConfig,
@@ -1344,8 +1394,60 @@ const navItems = [
   { id: 'section-backup', label: '自动备份', color: '#67c23a' },
   { id: 'section-proxy', label: '网络代理', color: '#9b59b6' },
   { id: 'section-notification', label: '消息通知', color: '#e6a23c' },
+  { id: 'section-system', label: '系统管理', color: '#f56c6c' },
   { id: 'section-about', label: '关于', color: '#909399' },
 ]
+
+// 系统管理
+const clearingLogs = ref(false)
+const logsInfo = ref<LogsInfo | null>(null)
+
+async function loadLogsInfo() {
+  try {
+    logsInfo.value = await getLogsInfo()
+  } catch {
+    logsInfo.value = null // 查询失败只是不显示大小
+  }
+}
+const stopping = ref(false)
+
+async function handleClearLogs() {
+  try {
+    await ElMessageBox.confirm('确定清除所有日志吗？', '清除日志', { type: 'warning' })
+  } catch {
+    return
+  }
+  clearingLogs.value = true
+  try {
+    const r = await clearLogs()
+    ElMessage.success(`日志已清除（删除 ${r.removed} 个文件，清空 ${r.truncated} 个）`)
+    void loadLogsInfo()
+  } catch (error: any) {
+    ElMessage.error(`清除日志失败: ${error?.message || error}`)
+  } finally {
+    clearingLogs.value = false
+  }
+}
+
+async function handleShutdown() {
+  try {
+    await ElMessageBox.confirm('程序将保存数据后退出，之后需要重新启动程序才能再次访问。确定停止运行吗？', '停止运行', {
+      type: 'warning',
+      confirmButtonText: '停止运行',
+      confirmButtonClass: 'el-button--danger',
+    })
+  } catch {
+    return
+  }
+  stopping.value = true
+  try {
+    await shutdownServer()
+    ElMessage.success({ message: '程序已停止运行', duration: 0, showClose: true })
+  } catch (error: any) {
+    stopping.value = false
+    ElMessage.error(`停止运行失败: ${error?.message || error}`)
+  }
+}
 
 // 代理相关状态
 const proxyType = ref<ProxyType>('none')
@@ -2030,6 +2132,7 @@ onMounted(() => {
   loadEncryptionStatus()
   loadWatchCapability()
   loadTriggerConfig()
+  void loadLogsInfo()
   // 代理状态轮询在 loadConfig 完成后根据代理类型决定是否启动
 
   // 支持 ?tab=accounts 直接定位到账号管理 section
@@ -2606,5 +2709,27 @@ onUnmounted(() => {
 .flap-count {
   font-size: 12px;
   color: #909399;
+}
+</style>
+
+<style scoped>
+.system-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.system-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.system-action-title {
+  font-weight: 500;
+}
+.system-action-desc {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-top: 4px;
 }
 </style>

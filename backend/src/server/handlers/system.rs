@@ -252,3 +252,96 @@ mod tests {
         assert!(!is_local_request(Some(local), &garbage));
     }
 }
+
+// ==================== 系统管理：清除日志 / 停止运行 ====================
+
+/// 网页「停止运行」发出的关闭请求；main 在等 Ctrl+C/SIGTERM 的同时也等它，
+/// 走同一套优雅关闭流程（关闭清理任务、刷写持久化数据）。
+pub static SHUTDOWN_REQUESTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// 清除日志结果
+#[derive(Debug, Serialize)]
+pub struct ClearLogsResult {
+    /// 删除的旧日志文件数
+    pub removed: usize,
+    /// 清空的正在写入的日志文件数（0 或 1）
+    pub truncated: usize,
+}
+
+/// 日志目录下的文件：(路径, 修改时间, 大小)
+fn log_files(dir: &Path) -> std::io::Result<Vec<(std::path::PathBuf, std::time::SystemTime, u64)>> {
+    Ok(std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            meta.is_file()
+                .then(|| (e.path(), meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len()))
+        })
+        .collect())
+}
+
+/// 日志占用情况
+#[derive(Debug, Serialize)]
+pub struct LogsInfo {
+    /// 日志文件数
+    pub files: usize,
+    /// 总大小（字节）
+    pub total_bytes: u64,
+}
+
+/// GET /api/v1/system/logs
+pub async fn get_logs_info(
+    axum::extract::State(state): axum::extract::State<crate::server::AppState>,
+) -> Json<ApiResponse<LogsInfo>> {
+    let dir = state.config.read().await.log.log_dir.clone();
+    match log_files(&dir) {
+        Ok(files) => Json(ApiResponse::success(LogsInfo {
+            files: files.len(),
+            total_bytes: files.iter().map(|(_, _, len)| len).sum(),
+        })),
+        Err(e) => Json(ApiResponse::error(500, format!("读取日志目录失败 {:?}: {}", dir, e))),
+    }
+}
+
+/// POST /api/v1/system/logs/clear
+///
+/// 删除日志目录下的旧文件；最新的那个正被写入，只清空不删除（删除后
+/// 写入器会继续写已删除的文件，新日志就看不到了）。写入器是追加模式，
+/// 清空后从头继续写。
+pub async fn clear_logs(
+    axum::extract::State(state): axum::extract::State<crate::server::AppState>,
+) -> Json<ApiResponse<ClearLogsResult>> {
+    let dir = state.config.read().await.log.log_dir.clone();
+    let mut files = match log_files(&dir) {
+        Ok(files) => files,
+        Err(e) => return Json(ApiResponse::error(500, format!("读取日志目录失败 {:?}: {}", dir, e))),
+    };
+    files.sort_by_key(|(_, modified, _)| *modified);
+
+    let mut result = ClearLogsResult { removed: 0, truncated: 0 };
+    if let Some((current, _, _)) = files.pop() {
+        match std::fs::OpenOptions::new().write(true).open(&current).and_then(|f| f.set_len(0)) {
+            Ok(()) => result.truncated = 1,
+            Err(e) => warn!("清空日志文件失败 {:?}: {}", current, e),
+        }
+    }
+    for (old, _, _) in files {
+        match std::fs::remove_file(&old) {
+            Ok(()) => result.removed += 1,
+            Err(e) => warn!("删除日志文件失败 {:?}: {}", old, e),
+        }
+    }
+    info!("日志已清除: 删除 {} 个，清空 {} 个", result.removed, result.truncated);
+    Json(ApiResponse::success(result))
+}
+
+/// POST /api/v1/system/shutdown
+pub async fn shutdown() -> Json<ApiResponse<()>> {
+    info!("收到网页停止运行请求");
+    // 稍等片刻再关闭，让这次响应先发出去
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        SHUTDOWN_REQUESTED.notify_one();
+    });
+    Json(ApiResponse::success(()))
+}

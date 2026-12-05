@@ -18,6 +18,9 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 use tracing::{debug, error, info, warn};
 
+/// 有活跃下载/上传任务的调度轮数；只增不减（两个调度器都会加）。PS5 版据此判断"正在传输"，传输期间阻止主机自动待机。
+pub static TRANSFER_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 🔥 并发环境变化事件
 ///
 /// 活跃下载任务数变化意味着「每个任务能分到多少带宽」这件事整体改变了，
@@ -832,6 +835,7 @@ impl ChunkScheduler {
                     tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                     continue;
                 }
+                TRANSFER_ROUNDS.fetch_add(1, Ordering::Relaxed);
 
                 // 🔥 批量调度：尽可能填满所有空闲线程，同时保持公平性
                 let mut scheduled_count = 0;

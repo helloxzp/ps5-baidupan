@@ -661,6 +661,13 @@ pub struct ServerConfig {
     pub port: u16,
     /// CORS允许的源
     pub cors_origins: Vec<String>,
+    /// PS5：每隔多少秒自检一次监听端口，无响应就重新绑定（0 = 关闭）
+    #[serde(default = "default_listener_check_secs")]
+    pub listener_check_secs: u64,
+}
+
+fn default_listener_check_secs() -> u64 {
+    5
 }
 
 /// 下载配置
@@ -1324,8 +1331,9 @@ impl Default for AppConfig {
                 .join("downloads")
         };
 
-        // Docker 环境使用 0.0.0.0 以便从宿主机访问，本地环境使用 127.0.0.1
-        let host = if env_info.is_docker {
+        // Docker 环境使用 0.0.0.0 以便从宿主机访问，本地环境使用 127.0.0.1；
+        // PS5 payload 只能从局域网访问，同样用 0.0.0.0
+        let host = if env_info.is_docker || cfg!(feature = "ps5") {
             "0.0.0.0".to_string()
         } else {
             "127.0.0.1".to_string()
@@ -1344,6 +1352,7 @@ impl Default for AppConfig {
                 host,
                 port: 18888,
                 cors_origins: vec!["*".to_string()],
+                listener_check_secs: default_listener_check_secs(),
             },
             download: DownloadConfig {
                 download_dir,

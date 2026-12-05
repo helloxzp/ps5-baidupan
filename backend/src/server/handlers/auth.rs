@@ -146,7 +146,7 @@ pub async fn qrcode_status(
         }
     }
 
-    match state.qrcode_auth.read().await.poll_status(&params.sign).await {
+    match state.qrcode_auth.read().await.watched_status(&params.sign).await {
         Ok(status) => {
             // 如果登录成功，保存会话并初始化用户资源
             if let QRCodeStatus::Success { ref user, .. } = status {
