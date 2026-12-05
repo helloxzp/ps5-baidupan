@@ -60,6 +60,10 @@ fn toast(title: &str, body: &str) {
 /// Runs first in main: moves into HOME and makes panics visible, since a
 /// payload otherwise just vanishes.
 pub fn init() {
+    // Sent over the loader socket, a payload has no file name and shows up as
+    // "payload.elf"; the process list shows the main thread's name, so set it.
+    const SYS_THR_SET_NAME: libc::c_long = 464;
+    unsafe { libc::syscall(SYS_THR_SET_NAME as _, -1 as libc::c_long, c"baidu-ps5.elf".as_ptr()) };
     keep_awake_while_transferring();
     std::panic::set_hook(Box::new(|info| {
         let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
