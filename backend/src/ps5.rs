@@ -76,7 +76,56 @@ pub fn init() {
     if let Err(e) = std::env::set_current_dir(HOME) {
         toast("baidu-ps5", &format!("cannot enter {HOME}: {e}"));
     }
+    if !take_over() {
+        toast("baidu-ps5", "another copy is still running and would not stop; this copy exits");
+        std::process::exit(0);
+    }
     toast("baidu-ps5", "starting...");
+}
+
+/// One copy at a time, and the newest wins (as ps5upload does): resending the payload
+/// is how people fix a stuck copy or upgrade. Two copies would share the database and
+/// resume the same downloads. The running copy holds an flock on baidu-ps5.lock and keeps
+/// its pid in it; a new copy asks it to stop with SIGTERM (main's graceful shutdown),
+/// then SIGKILL. The kernel drops the lock when a process dies, so none goes stale.
+fn take_over() -> bool {
+    use std::io::{Read, Seek, Write};
+    use std::os::fd::AsRawFd;
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(format!("{HOME}/baidu-ps5.lock"))
+    else {
+        return true; // no lock file possible: don't block startup over it
+    };
+    let fd = file.as_raw_fd();
+    let locked = || unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    // Poll for the lock for up to `secs` seconds.
+    let wait = |secs: u64| (0..secs * 5).any(|_| locked() || { std::thread::sleep(std::time::Duration::from_millis(200)); false });
+
+    if !locked() {
+        let mut text = String::new();
+        let _ = file.read_to_string(&mut text);
+        let old: libc::pid_t = text.trim().parse().unwrap_or(0);
+        if old <= 0 || old == unsafe { libc::getpid() } {
+            return false;
+        }
+        toast("baidu-ps5", &format!("replacing the running copy (pid {old})..."));
+        unsafe { libc::kill(old, libc::SIGTERM) };
+        if !wait(15) {
+            unsafe { libc::kill(old, libc::SIGKILL) };
+            if !wait(5) {
+                return false;
+            }
+        }
+    }
+    let _ = file.set_len(0);
+    let _ = file.rewind();
+    let _ = write!(file, "{}", unsafe { libc::getpid() });
+    std::mem::forget(file); // hold the lock until this process exits
+    true
 }
 
 /// The web server accepts connections from here on.

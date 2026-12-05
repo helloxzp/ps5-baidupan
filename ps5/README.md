@@ -59,4 +59,6 @@ ps5/build.sh
   有下载或上传任务时 payload 每 30 秒重置一次系统的待机计时（`sceSystemServicePowerTick`，同 BDpan），
   阻止自动待机；没有传输时照常待机。手动按电源键进入待机仍会中断下载。
 - payload 不常驻：每次开机都要重新发送。
+- 同一时间只运行一份：再发一次 payload 会让正在运行的那份优雅退出（SIGTERM，不响应再 SIGKILL）后接管，
+  升级新版本或修复卡住的实例直接重发即可（`/data/baidu-ps5/baidu-ps5.lock` 记录当前进程）。
 - 网页没有密码时，局域网内任何人都能访问：建议在设置里开启 Web 访问认证。
