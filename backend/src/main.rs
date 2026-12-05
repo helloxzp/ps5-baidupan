@@ -261,7 +261,33 @@ async fn shutdown_signal() -> &'static str {
     }
 }
 
-#[tokio::main]
+/// 一键解压的接口（PS5 版开启 archive 特性；其他版本为空）
+#[cfg(feature = "archive")]
+fn archive_routes() -> Router<baidu_netdisk_rust::server::AppState> {
+    Router::new()
+        .route("/archive/extract", post(handlers::archive::start_extract))
+        .route("/archive/jobs", get(handlers::archive::list_jobs))
+        .route("/archive/jobs/:id/cancel", post(handlers::archive::cancel_job))
+        .merge(pkg_routes())
+}
+
+/// PS5 版：安装 pkg 到本机
+#[cfg(feature = "ps5")]
+fn pkg_routes() -> Router<baidu_netdisk_rust::server::AppState> {
+    Router::new().route("/pkg/install", post(handlers::pkg::install_pkg))
+}
+#[cfg(not(feature = "ps5"))]
+fn pkg_routes() -> Router<baidu_netdisk_rust::server::AppState> {
+    Router::new()
+}
+#[cfg(not(feature = "archive"))]
+fn archive_routes() -> Router<baidu_netdisk_rust::server::AppState> {
+    Router::new()
+}
+
+// PS5：工作线程默认等于 CPU 核数，这里用不了那么多，固定 4 个省内存
+#[cfg_attr(feature = "ps5", tokio::main(worker_threads = 4))]
+#[cfg_attr(not(feature = "ps5"), tokio::main)]
 async fn main() -> anyhow::Result<()> {
     #[cfg(feature = "ps5")]
     ps5::init();
@@ -510,6 +536,8 @@ async fn run() -> anyhow::Result<()> {
         .route("/fs/roots", get(handlers::get_roots))
         // 本地文件API
         .route("/local-files", get(handlers::local_files::list_local_files))
+        .route("/local-files/download", get(handlers::local_files::download_local_file))
+        .route("/local-files/upload", axum::routing::put(handlers::local_files::upload_local_file))
         .route(
             "/local-files/delete",
             post(handlers::local_files::delete_local_files),
@@ -792,6 +820,8 @@ async fn run() -> anyhow::Result<()> {
             "/config/autobackup/trigger",
             put(handlers::autobackup::update_trigger_config),
         )
+        // 一键解压（archive 特性）
+        .merge(archive_routes())
         // 🔥 WebSocket 路由
         .route("/ws", get(websocket::handle_websocket))
         // 🔥 全局只读模式中间件：放在 with_state 之前以共享 AppState
@@ -864,6 +894,9 @@ async fn run() -> anyhow::Result<()> {
         .nest("/api/v1/web-auth", web_auth_routes)
         .route("/health", get(health_check))
         ;
+    // 给系统安装服务读 pkg 文件（令牌即凭证，不走 Web 认证）
+    #[cfg(feature = "ps5")]
+    let app = app.route("/pkg-serve/:file", get(handlers::pkg::serve_pkg));
     // The PS5 payload serves the web UI from memory; elsewhere it comes from disk.
     #[cfg(feature = "ps5")]
     let app = app.fallback(ps5::serve_frontend);

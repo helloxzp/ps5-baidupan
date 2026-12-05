@@ -58,6 +58,10 @@ pub mod cross_account;
 // 消息通知（Gotify / 通用 Webhook）
 pub mod notification;
 
+// 一键解压（PS5 版开启）
+#[cfg(feature = "archive")]
+pub mod archive;
+
 // 导出常用类型
 pub use auth::{LoginRequest, LoginResponse, QRCode, QRCodeStatus, UserAuth};
 pub use config::AppConfig;

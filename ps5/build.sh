@@ -10,18 +10,27 @@ sdk="${PS5_PAYLOAD_SDK:-/opt/ps5-payload-sdk}"
 toolchain="${PS5_TOOLCHAIN:-nightly-2026-10-18}"
 export PS5_PAYLOAD_SDK="$sdk"
 export CC_x86_64_sie_ps5_std="$sdk/bin/prospero-clang" AR_x86_64_sie_ps5_std="$sdk/bin/prospero-ar"
+# C++ (unrar) goes through cxx.sh; every C/C++ file gets stat11.h (see both files).
+export CXX_x86_64_sie_ps5_std="$here/cxx.sh"
+export CFLAGS_x86_64_sie_ps5_std="-include $here/stat11.h"
+export CXXFLAGS_x86_64_sie_ps5_std="-include $here/stat11.h"
 
 # The payload embeds frontend/dist, so it must be built first.
 (cd "$here/../frontend" && npm ci --silent && npm run build --silent)
 
 cd "$here/../backend"
-# --wrap=connect: backend/src/ps5.rs sets a 2 MiB receive buffer on every socket.
+# --wrap=connect: backend/src/ps5.rs asks for a 4 MiB receive buffer on every socket.
+# -lc++abi: the C++ runtime unrar needs (Rust links only libc++).
 touch src/ps5.rs # include_dir! does not track frontend/dist; force a re-embed
+# LTO + opt-level=s: the loader keeps the whole ELF in RAM, so a smaller binary is less
+# memory (37.9 MB -> ~21 MB). Downloads are network-bound; crypto keeps its asm paths.
 cargo "+$toolchain" build --release --no-default-features --features ps5 \
   --target "$here/ps5-rust/targets/x86_64-sie-ps5-std.json" \
   -Zbuild-std=std,panic_abort -Zjson-target-spec \
+  --config 'profile.release.lto="fat"' --config 'profile.release.codegen-units=1' \
+  --config 'profile.release.opt-level="s"' \
   --config "target.x86_64-sie-ps5-std.linker='$sdk/bin/prospero-clang'" \
-  --config 'target.x86_64-sie-ps5-std.rustflags=["-Zunstable-options","--cfg","mio_unsupported_force_waker_pipe","-Clink-arg=-Wl,--wrap=connect"]'
+  --config 'target.x86_64-sie-ps5-std.rustflags=["-Zunstable-options","--cfg","mio_unsupported_force_waker_pipe","-Clink-arg=-Wl,--wrap=connect","-Clink-arg=-lc++abi"]'
 
 mkdir -p "$here/out"
 rm -rf "$here/out/baidu-ps5"

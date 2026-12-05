@@ -31,6 +31,10 @@
           <el-icon><Delete /></el-icon>
           删除 ({{ selectedFiles.length }})
         </el-button>
+        <el-button type="primary" @click="fileInputRef?.click()">
+          <el-icon><Upload /></el-icon>
+          上传
+        </el-button>
         <el-button type="primary" @click="refreshFileList">
           <el-icon><Refresh /></el-icon>
           刷新
@@ -39,16 +43,38 @@
 
       <!-- 移动端工具栏 -->
       <div v-else class="toolbar-buttons-mobile">
+        <el-button type="primary" circle @click="fileInputRef?.click()">
+          <el-icon><Upload /></el-icon>
+        </el-button>
         <el-button type="primary" circle @click="refreshFileList">
           <el-icon><Refresh /></el-icon>
         </el-button>
       </div>
     </div>
 
+    <input ref="fileInputRef" type="file" multiple hidden @change="handleFilePicked" />
+
+    <!-- 上传进度 -->
+    <div v-if="uploads.length > 0" class="upload-list">
+      <div v-for="u in uploads" :key="u.id" class="upload-item">
+        <span class="upload-name">{{ u.name }}</span>
+        <el-progress
+            :percentage="u.size ? Math.floor((u.loaded / u.size) * 100) : 100"
+            :status="u.error ? 'exception' : u.done ? 'success' : undefined"
+            :stroke-width="6"
+            class="upload-progress"
+        />
+        <span v-if="u.error" class="upload-error">{{ u.error }}</span>
+      </div>
+    </div>
+
     <!-- 文件列表 -->
     <div
         class="file-list"
-        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0 }"
+        @dragover.prevent="dragOver = true"
+        @dragleave.prevent="dragOver = false"
+        @drop.prevent="handleDrop"
+        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0, 'is-drag-over': dragOver }"
         ref="fileListRef"
         @scroll="handleScroll"
     >
@@ -89,6 +115,32 @@
             {{ formatTime(row.updatedAt) }}
           </template>
         </el-table-column>
+
+        <el-table-column label="操作" width="220">
+          <template #default="{ row }">
+            <el-button
+                v-if="row.entryType === 'file'"
+                size="small"
+                plain
+                @click.stop="downloadLocalFile(row.path)"
+            >下载</el-button>
+            <el-button
+                v-if="row.entryType === 'file' && isArchiveName(row.name)"
+                size="small"
+                :type="extracting[row.path] ? 'warning' : 'primary'"
+                plain
+                @click.stop="handleExtract(row)"
+            >{{ extractLabel(row) }}</el-button>
+            <el-button
+                v-if="row.entryType === 'file' && isPkgName(row.name)"
+                size="small"
+                type="success"
+                plain
+                :loading="installing === row.path"
+                @click.stop="handleInstall(row)"
+            >安装</el-button>
+          </template>
+        </el-table-column>
       </el-table>
 
       <!-- 移动端卡片视图 -->
@@ -123,6 +175,27 @@
                 <span>{{ formatTime(item.updatedAt) }}</span>
               </div>
             </div>
+            <el-button
+                v-if="item.entryType === 'file'"
+                size="small"
+                plain
+                @click.stop="downloadLocalFile(item.path)"
+            >下载</el-button>
+            <el-button
+                v-if="item.entryType === 'file' && isArchiveName(item.name)"
+                size="small"
+                :type="extracting[item.path] ? 'warning' : 'primary'"
+                plain
+                @click.stop="handleExtract(item)"
+            >{{ extractLabel(item) }}</el-button>
+            <el-button
+                v-if="item.entryType === 'file' && isPkgName(item.name)"
+                size="small"
+                type="success"
+                plain
+                :loading="installing === item.path"
+                @click.stop="handleInstall(item)"
+            >安装</el-button>
           </div>
         </div>
       </div>
@@ -163,9 +236,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { listLocalFiles, deleteLocalFiles, type FileEntry, type SortField, type SortOrder } from '@/api/localFiles'
+import {
+  listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, uploadLocalFile, downloadLocalFile, startExtract, listArchiveJobs, cancelArchiveJob,
+  type ArchiveJob, type FileEntry, type SortField, type SortOrder,
+} from '@/api/localFiles'
 import { formatFileSize, formatTime } from '@/api/filesystem'
 import { useIsMobile } from '@/utils/responsive'
 
@@ -349,16 +425,193 @@ async function handleBatchDelete() {
   }
 }
 
+// ===== 一键解压：压缩包路径 → 进行中的任务 =====
+const extracting = reactive<Record<string, ArchiveJob>>({})
+let pollTimer: ReturnType<typeof setInterval> | undefined
+
+function extractLabel(row: FileEntry): string {
+  const job = extracting[row.path]
+  if (!job) return '解压'
+  return job.total_bytes > 0 ? `${Math.floor((job.done_bytes / job.total_bytes) * 100)}%` : '解压中'
+}
+
+async function handleExtract(row: FileEntry, password?: string) {
+  const running = extracting[row.path]
+  if (running) {
+    try {
+      await ElMessageBox.confirm('取消解压？已解出的文件会被删除。', '取消解压', {
+        confirmButtonText: '取消解压', cancelButtonText: '继续', type: 'warning',
+      })
+      await cancelArchiveJob(running.id)
+    } catch { /* 继续解压 */ }
+    return
+  }
+  try {
+    const id = await startExtract(row.path, password)
+    extracting[row.path] = {
+      id, archive: row.path, status: 'running', dest: null, error: null, error_code: null, done_bytes: 0, total_bytes: 0,
+    }
+    pollTimer ??= setInterval(pollJobs, 1000)
+  } catch (error: any) {
+    ElMessage.error(error.message || '解压失败')
+  }
+}
+
+async function pollJobs() {
+  let jobs: ArchiveJob[]
+  try {
+    jobs = await listArchiveJobs()
+  } catch {
+    return
+  }
+  for (const [path, mine] of Object.entries(extracting)) {
+    const job = jobs.find(j => j.id === mine.id)
+    if (!job) { delete extracting[path]; continue }
+    if (job.status === 'running') { extracting[path] = job; continue }
+    delete extracting[path]
+    finishJob(path, job)
+  }
+  if (Object.keys(extracting).length === 0) {
+    clearInterval(pollTimer)
+    pollTimer = undefined
+  }
+}
+
+async function finishJob(path: string, job: ArchiveJob) {
+  const name = path.split(PATH_SEPARATOR_RE).pop() || path
+  if (job.status === 'done') {
+    ElMessage.success(`已解压到 ${job.dest?.split(PATH_SEPARATOR_RE).pop()}`)
+    refreshFileList()
+  } else if (job.status === 'cancelled') {
+    ElMessage.info('已取消解压')
+  } else if (job.error_code === 'password_required' || job.error_code === 'wrong_password') {
+    try {
+      const { value } = await ElMessageBox.prompt(
+          job.error_code === 'wrong_password' ? '密码错误，请重新输入' : '这个压缩包需要密码',
+          `解压 ${name}`,
+          { confirmButtonText: '解压', cancelButtonText: '取消', inputType: 'password' },
+      )
+      await handleExtract({ path, name } as FileEntry, value)
+    } catch { /* 不解压了 */ }
+  } else {
+    ElMessage.error(job.error || '解压失败')
+  }
+}
+
+// ===== 上传（按钮 / 拖拽），一次传一个 =====
+interface UploadItem { id: number; name: string; size: number; loaded: number; done: boolean; error: string }
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const uploads = ref<UploadItem[]>([])
+const dragOver = ref(false)
+let uploadSeq = 0
+let uploadChain = Promise.resolve()
+
+function handleFilePicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  enqueueUploads(Array.from(input.files || []))
+  input.value = ''
+}
+
+function handleDrop(e: DragEvent) {
+  dragOver.value = false
+  // 只收文件，拖进来的文件夹（size 0 且没有类型）跳过
+  const files = Array.from(e.dataTransfer?.files || []).filter(f => f.size > 0 || f.type)
+  if (files.length === 0) {
+    ElMessage.warning('只支持拖入文件，不支持文件夹')
+    return
+  }
+  enqueueUploads(files)
+}
+
+function enqueueUploads(files: File[]) {
+  const dir = currentPath.value || rootPath.value
+  for (const file of files) {
+    const item = reactive<UploadItem>({ id: ++uploadSeq, name: file.name, size: file.size, loaded: 0, done: false, error: '' })
+    uploads.value.push(item)
+    uploadChain = uploadChain.then(async () => {
+      try {
+        await uploadLocalFile(dir, file, loaded => { item.loaded = loaded })
+        item.loaded = item.size
+        item.done = true
+        if (dir === currentPath.value) refreshFileList()
+        // 成功的几秒后从列表里消失，失败的留着看原因
+        setTimeout(() => { uploads.value = uploads.value.filter(u => u !== item) }, 3000)
+      } catch (error: any) {
+        item.error = error.message || '上传失败'
+      }
+    })
+  }
+}
+
+// ===== 安装 pkg 到本机 =====
+const installing = ref('')
+
+async function handleInstall(row: FileEntry) {
+  try {
+    await ElMessageBox.confirm(
+        `把「${row.name}」安装到这台 PS5？安装由主机在后台进行，完成前请不要关闭本程序。`,
+        '安装到本机',
+        { confirmButtonText: '安装', cancelButtonText: '取消', type: 'info' },
+    )
+  } catch {
+    return
+  }
+  installing.value = row.path
+  try {
+    ElMessage.success(await installPkg(row.path))
+  } catch (error: any) {
+    ElMessage.error({ message: error.message || '安装失败', duration: 8000 })
+  } finally {
+    installing.value = ''
+  }
+}
+
 onMounted(() => {
   loadFiles('')
 })
+
+onUnmounted(() => clearInterval(pollTimer))
 </script>
 
 <script lang="ts">
-export { Folder, Document, Refresh, HomeFilled, Loading, Delete } from '@element-plus/icons-vue'
+export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload } from '@element-plus/icons-vue'
 </script>
 
 <style scoped lang="scss">
+.upload-list {
+  padding: 8px 20px;
+  border-bottom: 1px solid #e0e0e0;
+  max-height: 160px;
+  overflow-y: auto;
+
+  .upload-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 13px;
+  }
+
+  .upload-name {
+    flex: 0 1 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .upload-progress {
+    flex: 1;
+  }
+
+  .upload-error {
+    color: var(--el-color-danger);
+  }
+}
+
+.file-list.is-drag-over {
+  outline: 2px dashed var(--el-color-primary);
+  outline-offset: -6px;
+}
+
 .files-container {
   width: 100%;
   height: 100%;

@@ -1,6 +1,10 @@
 // API处理器模块
 
 pub mod accounts;
+#[cfg(feature = "archive")]
+pub mod archive;
+#[cfg(feature = "ps5")]
+pub mod pkg;
 pub mod auth;
 pub mod autobackup;
 pub mod budget;

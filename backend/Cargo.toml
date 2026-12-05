@@ -92,6 +92,10 @@ sysinfo = { version = "0.30", optional = true }
 
 # ZIP 打包
 zip = "0.6"
+# 一键解压（archive 特性）：rar 用 UnRAR（C++，见 vendor/README.md），7z 纯 Rust，zip 用上面的 zip
+unrar-ng = { version = "0.7", optional = true }
+sevenz-rust2 = { version = "0.27", optional = true, default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
+encoding_rs = { version = "0.8", optional = true }
 
 # Windows 路径规范化
 dunce = "1.0"
@@ -110,7 +114,9 @@ mime_guess = { version = "2.0.5", optional = true }
 default = ["memory-stats"]
 # Process memory sampling; the PS5 build leaves it out (sysinfo needs libkvm/libprocstat).
 memory-stats = ["dep:sysinfo"]
-ps5 = ["dep:ps5-std-rt", "dep:ps5", "dep:include_dir", "dep:mime_guess"]
+ps5 = ["dep:ps5-std-rt", "dep:ps5", "dep:include_dir", "dep:mime_guess", "archive"]
+# 一键解压 zip / 7z / rar（src/archive.rs）
+archive = ["dep:unrar-ng", "dep:sevenz-rust2", "dep:encoding_rs"]
 
 [dev-dependencies]
 # 测试工具
@@ -123,3 +129,8 @@ incremental = true
 
 [profile.dev.build-override]
 debug = 0
+
+# PS5 的 wchar_t 是 2 字节，见 vendor/README.md
+[patch.crates-io]
+unrar-ng = { path = "vendor/unrar-ng" }
+unrar-ng-sys = { path = "vendor/unrar-ng-sys" }

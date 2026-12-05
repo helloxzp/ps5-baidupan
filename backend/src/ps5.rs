@@ -57,7 +57,6 @@ pub fn init() {
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
         toast("baidu-ps5 crashed", &format!("{msg} @ {at}"));
     }));
-    sqlite_use_stat11();
     let _ = std::fs::create_dir_all(HOME);
     if let Err(e) = std::env::set_current_dir(HOME) {
         toast("baidu-ps5", &format!("cannot enter {HOME}: {e}"));
@@ -76,27 +75,27 @@ pub fn failed(e: &anyhow::Error) {
     toast("baidu-ps5 failed", &format!("{e:#}"));
 }
 
-// SQLite is C built against the SDK headers, whose `struct stat` is FreeBSD 11's
-// (120 bytes). ps5-std-rt replaces the global stat/fstat/lstat with FreeBSD 12
-// versions (224 bytes) for Rust's std, so SQLite's calls overran its buffers.
-// Its unix VFS lets us swap those syscalls by name for raw FreeBSD 11 ones.
-const SYS_STAT11: i64 = 188;
-const SYS_FSTAT11: i64 = 189;
-const SYS_LSTAT11: i64 = 190;
+// C/C++ code (SQLite, unrar) is built against the SDK headers, whose `struct stat`
+// is FreeBSD 11's (120 bytes). ps5-std-rt replaces the global stat/fstat/lstat with
+// FreeBSD 12 versions (224 bytes) for Rust's std, so ps5/stat11.h renames those calls
+// in every C/C++ file to raw FreeBSD 11 system calls: ps5-std-rt has __ps5_stat11
+// and __ps5_lstat11, these are the other two.
+const SYS_FSTAT11: u64 = 189;
+const SYS_FSTATAT11: u64 = 493;
 
 extern "C" {
     fn __error() -> *mut core::ffi::c_int;
 }
 
-unsafe fn syscall2(n: i64, a: u64, b: u64) -> core::ffi::c_int {
+unsafe fn syscall4(n: u64, a: u64, b: u64, c: u64, d: u64) -> core::ffi::c_int {
     let ret: i64;
     let failed: u8;
     core::arch::asm!(
         "syscall",
         "setc {failed}",
         failed = out(reg_byte) failed,
-        inlateout("rax") n => ret,
-        in("rdi") a, in("rsi") b,
+        inlateout("rax") n as i64 => ret,
+        in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d,
         lateout("rcx") _, lateout("r11") _,
         options(nostack),
     );
@@ -108,35 +107,19 @@ unsafe fn syscall2(n: i64, a: u64, b: u64) -> core::ffi::c_int {
     }
 }
 
-unsafe extern "C" fn stat11(path: *const core::ffi::c_char, buf: *mut core::ffi::c_void) -> core::ffi::c_int {
-    syscall2(SYS_STAT11, path as u64, buf as u64)
-}
-unsafe extern "C" fn fstat11(fd: core::ffi::c_int, buf: *mut core::ffi::c_void) -> core::ffi::c_int {
-    syscall2(SYS_FSTAT11, fd as u64, buf as u64)
-}
-unsafe extern "C" fn lstat11(path: *const core::ffi::c_char, buf: *mut core::ffi::c_void) -> core::ffi::c_int {
-    syscall2(SYS_LSTAT11, path as u64, buf as u64)
+#[no_mangle]
+pub unsafe extern "C" fn __ps5_fstat11(fd: core::ffi::c_int, buf: *mut core::ffi::c_void) -> core::ffi::c_int {
+    syscall4(SYS_FSTAT11, fd as u64, buf as u64, 0, 0)
 }
 
-fn sqlite_use_stat11() {
-    use rusqlite::ffi;
-    unsafe {
-        let vfs = ffi::sqlite3_vfs_find(std::ptr::null());
-        let Some(set) = vfs.as_ref().and_then(|v| v.xSetSystemCall) else {
-            return toast("baidu-ps5", "SQLite has no unix VFS to patch");
-        };
-        let calls: [(&core::ffi::CStr, *const ()); 3] = [
-            (c"stat", stat11 as *const ()),
-            (c"fstat", fstat11 as *const ()),
-            (c"lstat", lstat11 as *const ()),
-        ];
-        for (name, f) in calls {
-            let ptr: ffi::sqlite3_syscall_ptr = Some(core::mem::transmute::<*const (), unsafe extern "C" fn()>(f));
-            if set(vfs, name.as_ptr(), ptr) != ffi::SQLITE_OK {
-                toast("baidu-ps5", &format!("SQLite refused to swap {name:?}"));
-            }
-        }
-    }
+#[no_mangle]
+pub unsafe extern "C" fn __ps5_fstatat11(
+    fd: core::ffi::c_int,
+    path: *const core::ffi::c_char,
+    buf: *mut core::ffi::c_void,
+    flag: core::ffi::c_int,
+) -> core::ffi::c_int {
+    syscall4(SYS_FSTATAT11, fd as u64, path as u64, buf as u64, flag as u64)
 }
 
 /// Shut down cleanly (from the web UI's 系统管理 → 停止运行).
