@@ -539,6 +539,13 @@ async fn run() -> anyhow::Result<()> {
         .route("/local-files/download", get(handlers::local_files::download_local_file))
         .route("/local-files/upload", axum::routing::put(handlers::local_files::upload_local_file))
         .route("/local-files/rename", post(handlers::local_files::rename_local_file))
+        .route("/local-files/mkdir", post(handlers::file_ops::mkdir))
+        .route("/local-files/stat", get(handlers::file_ops::stat))
+        .route("/local-files/chmod", post(handlers::file_ops::chmod))
+        .route("/local-files/hash", post(handlers::file_ops::hash))
+        .route("/local-files/paste", post(handlers::file_ops::paste))
+        .route("/local-files/jobs", get(handlers::file_ops::list_jobs))
+        .route("/local-files/jobs/:id/cancel", post(handlers::file_ops::cancel_job))
         .route(
             "/local-files/delete",
             post(handlers::local_files::delete_local_files),

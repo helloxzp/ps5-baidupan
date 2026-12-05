@@ -42,6 +42,8 @@ pub enum Error {
     WrongPassword,
     #[error("这是后续分卷，请从第一个分卷（part1）开始解压")]
     NotFirstVolume,
+    #[error("分卷不全，缺少：{0}")]
+    MissingVolumes(String),
     #[error("空间不足：解压后约 {need} 字节，剩余 {free} 字节")]
     NoSpace { need: u64, free: u64 },
     #[error("压缩包里有不安全的路径，已停止：{0}")]
@@ -61,6 +63,7 @@ impl Error {
             Error::PasswordRequired => "password_required",
             Error::WrongPassword => "wrong_password",
             Error::NotFirstVolume => "not_first_volume",
+            Error::MissingVolumes(_) => "missing_volumes",
             Error::NoSpace { .. } => "no_space",
             Error::UnsafePath(_) => "unsafe_path",
             Error::Cancelled => "cancelled",
@@ -84,6 +87,8 @@ pub struct Progress {
     done: AtomicU64,
     current: Mutex<Option<PathBuf>>,
     pub cancel: AtomicBool,
+    /// 正在解压到的文件夹（解压期间不许删除 / 改名 / 移走）
+    pub dest: Mutex<Option<PathBuf>>,
 }
 
 impl Progress {
@@ -119,8 +124,16 @@ pub fn extract(archive: &Path, password: Option<&str>, p: &Progress) -> Result<P
     if kind == Kind::Rar && is_later_rar_volume(archive) {
         return Err(Error::NotFirstVolume);
     }
+    if kind == Kind::Rar {
+        let missing = missing_rar_volumes(archive);
+        if !missing.is_empty() {
+            return Err(Error::MissingVolumes(missing.join("、")));
+        }
+    }
     let dest = unique_dest(archive);
     fs::create_dir(&dest)?;
+    *p.dest.lock().unwrap() = Some(dest.clone());
+    tracing::info!("解压线程数上限（UnRAR 用 CPU 数）: {:?}", std::thread::available_parallelism());
     let result = match kind {
         Kind::Zip => extract_zip(archive, &dest, password, p),
         Kind::SevenZ => extract_7z(archive, &dest, password, p),
@@ -142,6 +155,74 @@ fn is_later_rar_volume(path: &Path) -> bool {
         .and_then(|s| s.rsplit_once(".part"))
         .and_then(|(_, n)| n.parse::<u32>().ok())
         .is_some_and(|n| n > 1)
+}
+
+/// `X.part01.rar` 同目录下 part1…最大编号之间缺的分卷名（缺在最后的看不出来，
+/// 那种由 UnRAR 报打开失败）。
+fn missing_rar_volumes(first: &Path) -> Vec<String> {
+    let Some((stem, width, have)) = rar_parts(first) else { return Vec::new() };
+    let max = have.last().copied().unwrap_or(0);
+    (1..=max)
+        .filter(|k| !have.contains(k))
+        .map(|k| format!("{stem}.part{k:0width$}.rar"))
+        .collect()
+}
+
+/// 全部分卷，按顺序（不是 partN 命名的就只有它自己）。
+fn rar_volumes(first: &Path) -> Vec<PathBuf> {
+    let Some((stem, width, have)) = rar_parts(first) else { return vec![first.to_path_buf()] };
+    let dir = first.parent().unwrap_or(Path::new("."));
+    have.iter().map(|k| dir.join(format!("{stem}.part{k:0width$}.rar"))).collect()
+}
+
+/// `X.part01.rar` → ("X", 编号位数, 同目录下已有的分卷编号)。
+fn rar_parts(first: &Path) -> Option<(String, usize, std::collections::BTreeSet<u32>)> {
+    let name = first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let lower = name.to_lowercase();
+    let (prefix, num) = lower.strip_suffix(".rar").and_then(|s| s.rsplit_once(".part"))?;
+    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let want = format!("{prefix}.part");
+    let mut have = std::collections::BTreeSet::new();
+    if let Ok(dir) = fs::read_dir(first.parent().unwrap_or(Path::new("."))) {
+        for e in dir.flatten() {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            if let Some(k) = n.strip_prefix(&want).and_then(|r| r.strip_suffix(".rar")).and_then(|k| k.parse::<u32>().ok()) {
+                have.insert(k);
+            }
+        }
+    }
+    Some((name[..prefix.len()].to_string(), num.len(), have))
+}
+
+/// 预读：UnRAR 读压缩包是一小块一小块同步读的，没进缓存的分卷只有 ~30 MB/s；
+/// 这里用 4 MB 大块按顺序把后面的数据先读一遍进系统缓存，最多领先解压位置 1 GB。
+/// 解压位置按「已解出字节 × 压缩包总大小 / 解压后总大小」估算。
+fn prefetch(volumes: &[PathBuf], packed: u64, unpacked: u64, p: &Progress, stop: &AtomicBool) {
+    use std::io::Read;
+    const AHEAD: u64 = 1 << 30;
+    let position = || if unpacked == 0 { 0 } else { (p.bytes() as u128 * packed as u128 / unpacked as u128) as u64 };
+    let mut buf = vec![0u8; 4 << 20];
+    let mut offset = 0u64;
+    for v in volumes {
+        let Ok(mut f) = fs::File::open(v) else { continue };
+        loop {
+            while offset > position() + AHEAD {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            match f.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => offset += n as u64,
+            }
+        }
+    }
 }
 
 /// 压缩包旁边的同名文件夹：去掉 .zip / .7z(.001) / (.part1).rar，已存在则加 " (2)"…
@@ -390,6 +471,7 @@ fn extract_rar(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
         Code::BadPassword => Error::WrongPassword,
         // RAR4 没有密码校验，密码错时表现为数据校验失败
         Code::BadData if password.is_some() => Error::WrongPassword,
+        Code::EOpen => Error::Other("rar: 打不开压缩包或后续分卷（分卷不全？）".into()),
         _ => Error::Other(format!("rar: {e}")),
     };
     let open = || match password {
@@ -406,7 +488,24 @@ fn extract_rar(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
     p.total.store(total, Ordering::Relaxed);
     check_space(dest, total)?;
     let dest_real = dest.canonicalize()?;
-    let mut archive = open().open_for_processing().map_err(rar_err)?;
+    let volumes = rar_volumes(path);
+    let packed = volumes.iter().filter_map(|v| fs::metadata(v).ok()).map(|m| m.len()).sum();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| prefetch(&volumes, packed, total, p, &stop));
+        let result = unpack_rar(open().open_for_processing().map_err(rar_err), &dest_real, p, &rar_err);
+        stop.store(true, Ordering::Relaxed);
+        result
+    })
+}
+
+fn unpack_rar(
+    archive: Result<unrar_ng::OpenArchive<unrar_ng::Process, unrar_ng::CursorBeforeHeader>, Error>,
+    dest_real: &Path,
+    p: &Progress,
+    rar_err: &dyn Fn(unrar_ng::error::UnrarError) -> Error,
+) -> Result<(), Error> {
+    let mut archive = archive?;
     while let Some(header) = archive.read_header().map_err(rar_err)? {
         p.check_cancel()?;
         let (name, size, is_dir) = {
@@ -421,9 +520,31 @@ fn extract_rar(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
         }
         prepare_parent(&dest_real, &out)?;
         *p.current.lock().unwrap() = Some(out.clone());
-        let next = header.extract_to(&out);
+        // UnRAR 只解压，数据由这里攒满 4 MB 再写：PS5 上每次 write 很贵，UnRAR 自己写是一小块一小块
+        // （ps5upload #826 实测小块写只有 ~10 MB/s）。
+        let mut file = std::io::BufWriter::with_capacity(4 << 20, fs::File::create(&out)?);
+        let mut write_err = None;
+        let next = header.process_to(
+            |data| {
+                use std::io::Write;
+                match file.write_all(data) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        write_err = Some(e);
+                        false
+                    }
+                }
+            },
+            &p.cancel,
+        );
+        let flushed = std::io::Write::flush(&mut file);
         *p.current.lock().unwrap() = None;
+        p.check_cancel()?; // 取消时 UnRAR 中途停下并报错，按取消处理
+        if let Some(e) = write_err {
+            return Err(e.into());
+        }
         archive = next.map_err(rar_err)?;
+        flushed?;
         p.add(size);
     }
     Ok(())
@@ -431,7 +552,41 @@ fn extract_rar(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reports_missing_rar_volumes() {
+        let dir = std::env::temp_dir().join(format!("rarvol-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for k in [1, 2, 4, 6] {
+            fs::write(dir.join(format!("A B.part{k:02}.rar")), b"").unwrap();
+        }
+        let got = missing_rar_volumes(&dir.join("A B.part01.rar"));
+        assert_eq!(got, vec!["A B.part03.rar", "A B.part05.rar"]);
+        assert!(missing_rar_volumes(&dir.join("x.rar")).is_empty());
+        let vols = rar_volumes(&dir.join("A B.part01.rar"));
+        assert_eq!(vols.iter().map(|v| v.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(),
+                   ["A B.part01.rar", "A B.part02.rar", "A B.part04.rar", "A B.part06.rar"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
+
+    /// 用 RAR_SAMPLE 指向的压缩包（unrar.rs 的 data/version.rar）实测解压；没设就跳过。
+    #[test]
+    fn extracts_real_rar() {
+        let Ok(sample) = std::env::var("RAR_SAMPLE") else { return };
+        let dir = std::env::temp_dir().join(format!("rarx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("version.rar");
+        fs::copy(&sample, &src).unwrap();
+        let p = Progress::default();
+        let dest = extract(&src, None, &p).unwrap();
+        let got = fs::read_to_string(dest.join("VERSION")).unwrap();
+        assert_eq!(got.trim(), "unrar-0.4.0");
+        assert_eq!(p.bytes(), got.len() as u64);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn paths_and_names() {

@@ -208,6 +208,7 @@ dependencies = [
  "bit-set 0.5.3",
  "chacha20poly1305",
  "chrono",
+ "crc32fast",
  "dashmap",
  "dunce",
  "encoding_rs",

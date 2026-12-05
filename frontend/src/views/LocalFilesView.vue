@@ -2,13 +2,18 @@
   <div class="files-container" :class="{ 'is-mobile': isMobile }">
     <!-- 面包屑导航 -->
     <div class="breadcrumb-bar">
+      <div class="nav-left">
+      <el-radio-group v-model="mode" class="mode-switch" @change="switchMode">
+        <el-radio-button value="downloads">下载目录</el-radio-button>
+        <el-radio-button value="all">其他目录</el-radio-button>
+      </el-radio-group>
       <el-breadcrumb separator="/">
         <el-breadcrumb-item :class="{ 'is-last': pathParts.length === 0 }">
           <span class="crumb-link" @click="navigateToDir('')">
             <el-icon>
               <HomeFilled/>
             </el-icon>
-            <span v-if="!isMobile">下载目录</span>
+            <span v-if="!isMobile">{{ mode === 'all' ? '根目录' : '下载目录' }}</span>
           </span>
         </el-breadcrumb-item>
         <el-breadcrumb-item
@@ -19,19 +24,35 @@
           <span class="crumb-link" @click="navigateToDir(getPathUpTo(index))">{{ part }}</span>
         </el-breadcrumb-item>
       </el-breadcrumb>
+      </div>
 
       <!-- PC端工具栏 -->
       <div v-if="!isMobile" class="toolbar-buttons">
-        <el-button
-            v-if="selectedFiles.length > 0"
-            type="danger"
-            :loading="batchDeleting"
-            @click="handleBatchDelete"
-        >
-          <el-icon><Delete /></el-icon>
-          删除 ({{ selectedFiles.length }})
+        <el-tag v-if="readOnlyHere" type="info" class="readonly-tag">系统目录 · 只读</el-tag>
+        <template v-if="selectedFiles.length > 0">
+          <el-button v-if="!readOnlyHere" @click="setClipboard('move', selectedFiles)">
+            <el-icon><Scissor /></el-icon>
+            剪切
+          </el-button>
+          <el-button @click="setClipboard('copy', selectedFiles)">
+            <el-icon><CopyDocument /></el-icon>
+            复制
+          </el-button>
+          <el-button
+              v-if="!readOnlyHere"
+              type="danger"
+              :loading="batchDeleting"
+              @click="handleBatchDelete"
+          >
+            <el-icon><Delete /></el-icon>
+            删除 ({{ selectedFiles.length }})
+          </el-button>
+        </template>
+        <el-button v-if="!readOnlyHere" @click="handleMkdir">
+          <el-icon><FolderAdd /></el-icon>
+          新建文件夹
         </el-button>
-        <el-button type="primary" @click="fileInputRef?.click()">
+        <el-button v-if="!readOnlyHere" type="primary" @click="fileInputRef?.click()">
           <el-icon><Upload /></el-icon>
           上传
         </el-button>
@@ -43,7 +64,10 @@
 
       <!-- 移动端工具栏 -->
       <div v-else class="toolbar-buttons-mobile">
-        <el-button type="primary" circle @click="fileInputRef?.click()">
+        <el-button v-if="!readOnlyHere" circle @click="handleMkdir">
+          <el-icon><FolderAdd /></el-icon>
+        </el-button>
+        <el-button v-if="!readOnlyHere" type="primary" circle @click="fileInputRef?.click()">
           <el-icon><Upload /></el-icon>
         </el-button>
         <el-button type="primary" circle @click="refreshFileList">
@@ -54,20 +78,70 @@
 
     <input ref="fileInputRef" type="file" multiple hidden @change="handleFilePicked" />
 
-    <!-- 上传进度 -->
-    <div v-if="uploads.length > 0" class="upload-list">
-      <div v-for="u in uploads" :key="u.id" class="upload-item">
-        <span class="upload-name">{{ u.name }}</span>
-        <el-progress
-            :percentage="u.size ? Math.floor((u.loaded / u.size) * 100) : 100"
-            :status="u.error ? 'exception' : u.done ? 'success' : undefined"
-            :stroke-width="6"
-            class="upload-progress"
-        />
-        <span v-if="u.error" class="upload-error">{{ u.error }}</span>
-      </div>
+    <!-- 剪贴板 -->
+    <div v-if="clipboard" class="clipboard-bar">
+      <el-icon class="clipboard-bar__icon">
+        <Scissor v-if="clipboard.mode === 'move'" />
+        <CopyDocument v-else />
+      </el-icon>
+      <span class="clipboard-bar__text">已{{ clipboard.mode === 'move' ? '剪切' : '复制' }} {{ clipboardLabel }}，进入目标文件夹后粘贴</span>
+      <el-button type="primary" size="small" :disabled="readOnlyHere" @click="handlePaste">{{ readOnlyHere ? '这里只读' : '粘贴到这里' }}</el-button>
+      <el-button size="small" text @click="clipboard = null">取消</el-button>
     </div>
 
+    <!-- 任务列表（上传 / 复制移动 / 解压）：两个以上可折叠 -->
+    <div v-if="taskCount > 0" class="task-panel">
+      <div v-if="taskCount > 1" class="task-panel__head" @click="toggleTasks">
+        <el-icon :class="['task-panel__arrow', { collapsed: tasksCollapsed }]"><ArrowDown /></el-icon>
+        <span>{{ taskCount }} 个任务<template v-if="runningCount">，{{ runningCount }} 个进行中</template></span>
+        <span class="task-panel__toggle">{{ tasksCollapsed ? '展开' : '收起' }}</span>
+      </div>
+      <div v-show="taskCount <= 1 || !tasksCollapsed" class="task-panel__body">
+      <!-- 上传进度 -->
+      <div v-if="uploads.length > 0" class="upload-list">
+        <div v-for="u in uploads" :key="u.id" class="upload-item">
+          <span class="upload-name">{{ u.name }}</span>
+          <el-progress
+              :percentage="u.size ? Math.floor((u.loaded / u.size) * 100) : 100"
+              :status="u.error ? 'exception' : u.done ? 'success' : undefined"
+              :stroke-width="6"
+              class="upload-progress"
+          />
+          <span v-if="u.error" class="upload-error">{{ u.error }}</span>
+        </div>
+      </div>
+
+      <!-- 复制 / 移动进度 -->
+      <div v-if="pasteJobs.length > 0" class="upload-list">
+        <div v-for="j in pasteJobs" :key="j.id" class="upload-item">
+          <span class="upload-name">{{ j.kind === 'move' ? '移动' : '复制' }} {{ j.title }}</span>
+          <el-progress
+              :percentage="jobPercent(j)"
+              :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
+              :stroke-width="6"
+              class="upload-progress"
+          />
+          <span v-if="j.status === 'running'" class="task-speed">{{ speedText(j.id) }}</span>
+          <el-button v-if="j.status === 'running'" size="small" text type="danger" @click="cancelFileJob(j.id)">取消</el-button>
+          <span v-if="j.error" class="upload-error">{{ j.error }}</span>
+        </div>
+      </div>
+
+      <!-- 解压进度 -->
+      <div v-if="extractJobs.length > 0" class="upload-list">
+        <div v-for="j in extractJobs" :key="j.id" class="upload-item">
+          <span class="upload-name" :title="j.archive">解压 {{ baseName(j.archive) }}</span>
+          <el-progress
+              :percentage="j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
+              :stroke-width="6"
+              class="upload-progress"
+          />
+          <span class="task-speed">{{ speedText(j.id) }}</span>
+          <el-button size="small" text type="danger" @click="handleExtract({ path: j.archive, name: baseName(j.archive) } as FileEntry)">取消</el-button>
+        </div>
+      </div>
+      </div>
+    </div>
     <!-- 文件列表 -->
     <div
         class="file-list"
@@ -82,7 +156,7 @@
       <el-table
           v-if="!isMobile"
           v-loading="loading"
-          :data="fileList"
+          :data="rows"
           style="width: 100%"
           @row-click="handleRowClick"
           @selection-change="handleSelectionChange"
@@ -90,15 +164,16 @@
           :default-sort="{ prop: 'name', order: 'ascending' }"
           :row-class-name="getRowClassName"
       >
-        <el-table-column type="selection" width="55" />
+        <el-table-column type="selection" width="55" :selectable="(row: FileEntry) => row.id !== UP_ID" />
         <el-table-column label="文件名" min-width="400" prop="name" sortable="custom">
           <template #default="{ row }">
             <div class="file-name">
               <el-icon :size="20" class="file-icon">
-                <Folder v-if="row.entryType === 'directory'"/>
+                <Back v-if="row.id === UP_ID"/>
+                <Folder v-else-if="row.entryType === 'directory'"/>
                 <Document v-else/>
               </el-icon>
-              <span>{{ row.name }}</span>
+              <span>{{ row.id === UP_ID ? '上一级' : row.name }}</span>
             </div>
           </template>
         </el-table-column>
@@ -106,20 +181,20 @@
         <el-table-column label="大小" width="120" prop="size" sortable="custom">
           <template #default="{ row }">
             <span v-if="row.entryType === 'file'">{{ formatFileSize(row.size) }}</span>
-            <span v-else>-</span>
+            <span v-else-if="row.id !== UP_ID">-</span>
+            <span v-else></span>
           </template>
         </el-table-column>
 
         <el-table-column label="修改时间" width="180" prop="updatedAt" sortable="custom">
           <template #default="{ row }">
-            {{ formatTime(row.updatedAt) }}
+            <span>{{ row.id === UP_ID ? '' : formatTime(row.updatedAt) }}</span>
           </template>
         </el-table-column>
 
         <el-table-column label="操作" :width="actionColumnWidth" fixed="right" align="right" header-align="center">
           <template #default="{ row }">
-            <div class="row-actions">
-              <el-button v-if="row.entryType === 'file'" type="primary" size="small" @click.stop="downloadLocalFile(row.path)">下载</el-button>
+            <div v-if="row.id !== UP_ID" class="row-actions">
               <el-button v-if="previewKind(row)" type="info" size="small" @click.stop="openPreview(row)">预览</el-button>
               <el-button
                   v-if="row.entryType === 'file' && isArchiveName(row.name)"
@@ -135,8 +210,21 @@
                   :loading="installing === row.path"
                   @click.stop="handleInstall(row)"
               >安装</el-button>
-              <el-button type="warning" size="small" @click.stop="handleRename(row)">重命名</el-button>
-              <el-button type="danger" size="small" @click.stop="confirmDelete([row])">删除</el-button>
+              <el-button v-if="row.entryType === 'file'" type="primary" size="small" @click.stop="downloadLocalFile(row.path)">下载</el-button>
+              <el-button v-if="canModify(row)" type="danger" size="small" @click.stop="confirmDelete([row])">删除</el-button>
+              <el-dropdown trigger="click" @command="(cmd: string) => handleCardCommand(cmd, row)">
+                <el-button size="small" @click.stop>更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-if="canModify(row)" command="rename">重命名</el-dropdown-item>
+                    <el-dropdown-item v-if="canModify(row)" command="cut">剪切</el-dropdown-item>
+                    <el-dropdown-item command="copy">复制</el-dropdown-item>
+                    <el-dropdown-item command="props" divided>属性与权限</el-dropdown-item>
+                    <el-dropdown-item v-if="row.entryType === 'file'" command="md5">MD5 校验</el-dropdown-item>
+                    <el-dropdown-item v-if="row.entryType === 'file'" command="crc32">CRC32 校验</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
           </template>
         </el-table-column>
@@ -144,6 +232,14 @@
 
       <!-- 移动端卡片视图 -->
       <div v-else class="mobile-file-list" v-loading="loading">
+        <div v-if="parentPath" class="mobile-file-card is-folder" @click="navigateToDir(parentPath)">
+          <div class="file-card-main">
+            <el-icon :size="36" class="file-card-icon" color="#909399"><Back /></el-icon>
+            <div class="file-card-info">
+              <div class="file-card-name">上一级</div>
+            </div>
+          </div>
+        </div>
         <div
             v-for="item in fileList"
             :key="item.id"
@@ -185,8 +281,13 @@
                     {{ extracting[item.path] ? '取消解压' : '解压' }}
                   </el-dropdown-item>
                   <el-dropdown-item v-if="item.entryType === 'file' && isPkgName(item.name)" command="install">安装到本机</el-dropdown-item>
-                  <el-dropdown-item command="rename">重命名</el-dropdown-item>
-                  <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                  <el-dropdown-item v-if="canModify(item)" command="rename">重命名</el-dropdown-item>
+                  <el-dropdown-item v-if="canModify(item)" command="cut">剪切</el-dropdown-item>
+                  <el-dropdown-item command="copy">复制</el-dropdown-item>
+                  <el-dropdown-item command="props">属性与权限</el-dropdown-item>
+                  <el-dropdown-item v-if="item.entryType === 'file'" command="md5">MD5 校验</el-dropdown-item>
+                  <el-dropdown-item v-if="item.entryType === 'file'" command="crc32">CRC32 校验</el-dropdown-item>
+                  <el-dropdown-item v-if="canModify(item)" command="delete" divided>删除</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -229,6 +330,67 @@
       <div v-if="preview.truncated" class="preview-note">文件较大，只显示前 1 MB</div>
     </el-dialog>
 
+    <!-- 属性与权限 -->
+    <el-dialog v-model="attr.visible" title="属性与权限" :width="isMobile ? '95%' : '560px'" destroy-on-close>
+      <div v-loading="attr.loading" class="attr-body">
+        <template v-if="attr.info">
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item label="名称">{{ attr.info.name }}</el-descriptions-item>
+            <el-descriptions-item label="位置">{{ parentOf(attr.info.path) }}</el-descriptions-item>
+            <el-descriptions-item label="类型">{{ KIND_LABEL[attr.info.kind] }}</el-descriptions-item>
+            <el-descriptions-item v-if="attr.info.link_target" label="链接到">{{ attr.info.link_target }}</el-descriptions-item>
+            <el-descriptions-item label="大小">
+              {{ formatFileSize(attr.info.size) }}（{{ attr.info.size.toLocaleString() }} 字节）
+              <template v-if="attr.info.kind === 'directory'">
+                · {{ attr.info.files }} 个文件、{{ attr.info.dirs }} 个文件夹
+                <span v-if="attr.info.partial" class="attr-muted">（文件太多，只统计了一部分）</span>
+              </template>
+            </el-descriptions-item>
+            <el-descriptions-item label="所有者">uid {{ attr.info.uid }} · gid {{ attr.info.gid }}</el-descriptions-item>
+            <el-descriptions-item label="修改时间">{{ fmtUnix(attr.info.modified) }}</el-descriptions-item>
+            <el-descriptions-item label="访问时间">{{ fmtUnix(attr.info.accessed) }}</el-descriptions-item>
+            <el-descriptions-item label="状态改变">{{ fmtUnix(attr.info.changed) }}</el-descriptions-item>
+          </el-descriptions>
+          <div class="attr-section">权限</div>
+          <table class="perm-table">
+            <thead><tr><th></th><th>读</th><th>写</th><th>执行</th></tr></thead>
+            <tbody>
+              <tr v-for="(who, r) in ['所有者', '用户组', '其他人']" :key="who">
+                <td class="perm-who">{{ who }}</td>
+                <td v-for="c in 3" :key="c"><el-checkbox v-model="attr.bits[r * 3 + c - 1]" @change="bitsToOctal" /></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="perm-row">
+            <span class="attr-muted">八进制</span>
+            <el-input v-model="attr.octal" size="small" class="perm-octal" maxlength="4" @input="octalToBits" />
+            <el-checkbox v-if="attr.info.kind === 'directory'" v-model="attr.recursive">同时应用到里面所有内容</el-checkbox>
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="attr.visible = false">关闭</el-button>
+        <el-button
+            v-if="attr.info && (mode !== 'all' || inUserArea(attr.info.path, true))"
+            type="primary" :loading="attr.saving" :disabled="!/^[0-7]{3,4}$/.test(attr.octal)" @click="saveMode"
+        >应用权限</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 校验 -->
+    <el-dialog v-model="hashView.visible" :title="`${hashView.algo.toUpperCase()} 校验`" :width="isMobile ? '95%' : '520px'" @closed="onHashClosed">
+      <div class="hash-name" :title="hashView.name">{{ hashView.name }}</div>
+      <div v-if="hashView.job?.status === 'done'" class="hash-value">
+        <code>{{ hashView.job.result }}</code>
+        <el-button size="small" type="primary" plain @click="copyText(hashView.job.result || '')">复制</el-button>
+      </div>
+      <div v-else-if="hashView.job?.status === 'failed'" class="upload-error">{{ hashView.job.error }}</div>
+      <template v-else>
+        <el-progress :percentage="jobPercent(hashView.job)" />
+        <div class="attr-muted hash-hint">大文件要算一会儿，关闭窗口会取消计算</div>
+      </template>
+    </el-dialog>
+
     <div
         v-if="isMobile && selectedFiles.length > 0"
         class="mobile-batch-bar"
@@ -239,6 +401,8 @@
         <el-button class="mobile-batch-bar__clear" text size="small" @click="clearMobileSelection">取消</el-button>
       </div>
       <div class="mobile-batch-bar__actions">
+        <el-button size="small" @click="setClipboard('move', selectedFiles)">剪切</el-button>
+        <el-button size="small" @click="setClipboard('copy', selectedFiles)">复制</el-button>
         <el-button
             class="mobile-batch-bar__delete"
             size="small"
@@ -253,10 +417,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, uploadLocalFile, downloadLocalFile, renameLocalFile, localFileUrl, startExtract, listArchiveJobs, cancelArchiveJob,
-  type ArchiveJob, type FileEntry, type SortField, type SortOrder,
+  setScopeAll, mkdirLocal, statLocal, chmodLocal, startHash, startPaste, listFileJobs, cancelFileJob,
+  type ArchiveJob, type FileEntry, type SortField, type SortOrder, type StatInfo, type FileJob,
 } from '@/api/localFiles'
 import { formatFileSize, formatTime } from '@/api/filesystem'
 import { useIsMobile } from '@/utils/responsive'
@@ -280,6 +446,67 @@ const batchDeleting = ref(false)
 // 本地路径的分隔符随系统而定：Windows 是 \，类 Unix 是 /，两种都要能拆
 const PATH_SEPARATOR_RE = /[\\/]/
 
+// ===== 下载目录 / 其他目录（整个文件系统），各自记住上次的位置 =====
+type Mode = 'downloads' | 'all'
+const route = useRoute()
+const router = useRouter()
+// 地址栏 ?mode=&dir= 优先（刷新页面原样恢复），没有再用上次记住的
+const urlMode = route.query.mode === 'all' || route.query.mode === 'downloads' ? route.query.mode : null
+const mode = ref<Mode>(urlMode ?? (localStorage.getItem('localFiles.mode') === 'all' ? 'all' : 'downloads'))
+setScopeAll(mode.value === 'all')
+const savedPathKey = () => `localFiles.path.${mode.value}`
+
+const parentPath = computed(() => {
+  if (!currentPath.value || currentPath.value === rootPath.value) return ''
+  const trimmed = currentPath.value.replace(/[\\/]+$/, '')
+  const i = trimmed.search(/[\\/][^\\/]*$/)
+  return i <= 0 ? rootPath.value : trimmed.slice(0, i)
+})
+
+// 其他目录模式下只有 /data、/user、/mnt/usbN、/mnt/extN 里能改动（同后端 writable）
+function inUserArea(path: string, strict: boolean): boolean {
+  const parts = path.split('/').filter(Boolean)
+  let rootLen = 0
+  if (parts[0] === 'data' || parts[0] === 'user') rootLen = 1
+  else if (parts[0] === 'mnt' && /^(usb|ext)\d+$/.test(parts[1] ?? '')) rootLen = 2
+  else return false
+  return strict ? parts.length > rootLen : parts.length >= rootLen
+}
+const readOnlyHere = computed(() => mode.value === 'all' && !inUserArea(currentPath.value, false))
+const canModify = (row: FileEntry) => mode.value !== 'all' || inUserArea(row.path, true)
+
+// 表格第一行的「..」：点它回上一级
+const UP_ID = '__up__'
+const rows = computed<FileEntry[]>(() =>
+  parentPath.value
+    ? [{ id: UP_ID, name: '..', path: parentPath.value, entryType: 'directory', size: 0, updatedAt: '' } as unknown as FileEntry, ...fileList.value]
+    : fileList.value,
+)
+
+function syncDirToUrl(dir: string) {
+  if (route.path !== '/local') return
+  const query = { ...route.query, mode: mode.value, dir: dir === rootPath.value ? undefined : dir }
+  if (route.query.mode === query.mode && route.query.dir === query.dir) return
+  void router.replace({ query })
+}
+
+async function openSavedPath(fromUrl = false) {
+  // 先读出要恢复的位置：加载根目录时会把根目录写回 localStorage 和地址栏，覆盖掉它
+  const urlDir = fromUrl && typeof route.query.dir === 'string' ? route.query.dir : ''
+  const saved = urlDir || localStorage.getItem(savedPathKey()) || ''
+  if (!rootPath.value) await loadFiles('')
+  if (saved && saved !== currentPath.value) await loadFiles(saved, false, true)
+}
+
+function switchMode(m: Mode) {
+  localStorage.setItem('localFiles.mode', m)
+  setScopeAll(m === 'all')
+  rootPath.value = ''
+  currentPath.value = ''
+  fileList.value = []
+  openSavedPath()
+}
+
 const pathParts = computed(() => {
   if (!currentPath.value || currentPath.value === rootPath.value) return []
   const relative = currentPath.value.startsWith(rootPath.value)
@@ -296,7 +523,8 @@ function getPathUpTo(index: number): string {
   return root + separator + parts.join(separator)
 }
 
-async function loadFiles(path: string, append: boolean = false) {
+/** quiet：打开记住的位置失败（文件夹没了）时不提示，停在根目录 */
+async function loadFiles(path: string, append: boolean = false, quiet = false): Promise<boolean> {
   if (append) {
     loadingMore.value = true
   } else {
@@ -319,12 +547,16 @@ async function loadFiles(path: string, append: boolean = false) {
       }
       // 与桌面端 el-table 换数据后清空勾选一致（含切目录 / 刷新 / 排序）
       selectedFiles.value = []
+      localStorage.setItem(savedPathKey(), data.currentPath)
+      syncDirToUrl(data.currentPath)
     }
 
     hasMore.value = data.hasMore
     currentPage.value = data.page
+    return true
   } catch (error: any) {
-    ElMessage.error(error.message || '加载本地文件列表失败')
+    if (!quiet) ElMessage.error(error.message || '加载本地文件列表失败')
+    return false
   } finally {
     loading.value = false
     loadingMore.value = false
@@ -426,7 +658,8 @@ async function confirmDelete(items: FileEntry[]) {
               const result = await deleteLocalFiles(paths)
               done()
               if (result.failed_paths.length > 0) {
-                ElMessage.warning(`成功删除 ${result.deleted_count} 个，失败 ${result.failed_paths.length} 个`)
+                const busy = Object.values(extracting).length > 0 ? '（正在解压的文件夹 / 压缩包要先取消解压）' : ''
+                ElMessage.warning(`成功删除 ${result.deleted_count} 个，失败 ${result.failed_paths.length} 个${busy}`)
               } else {
                 ElMessage.success(`成功删除 ${result.deleted_count} 个文件/文件夹`)
               }
@@ -450,11 +683,45 @@ async function confirmDelete(items: FileEntry[]) {
 const extracting = reactive<Record<string, ArchiveJob>>({})
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
-function extractLabel(row: FileEntry): string {
-  const job = extracting[row.path]
-  if (!job) return '解压'
-  return job.total_bytes > 0 ? `${Math.floor((job.done_bytes / job.total_bytes) * 100)}%` : '解压中'
+// 任务速度（解压 / 复制 / 移动）：相邻两次轮询的字节差，指数平滑免得数字乱跳
+const speeds = reactive<Record<string, { bytes: number; at: number; speed: number }>>({})
+
+function sampleSpeed(job: { id: string; done_bytes: number }) {
+  const now = Date.now()
+  const prev = speeds[job.id]
+  if (!prev) {
+    speeds[job.id] = { bytes: job.done_bytes, at: now, speed: 0 }
+    return
+  }
+  const dt = (now - prev.at) / 1000
+  if (dt < 0.5) return
+  const instant = Math.max(0, job.done_bytes - prev.bytes) / dt
+  prev.speed = prev.speed ? prev.speed * 0.7 + instant * 0.3 : instant
+  prev.bytes = job.done_bytes
+  prev.at = now
 }
+
+function extractLabel(row: FileEntry): string {
+  return extracting[row.path] ? '解压中' : '解压'
+}
+
+function speedText(id: string): string {
+  const v = speeds[id]?.speed ?? 0
+  return v > 0 ? `${formatFileSize(v)}/s` : ''
+}
+
+const extractJobs = computed(() => Object.values(extracting))
+const taskCount = computed(() => uploads.value.length + pasteJobs.value.length + extractJobs.value.length)
+const runningCount = computed(() =>
+  uploads.value.filter(u => !u.done && !u.error).length +
+  pasteJobs.value.filter(j => j.status === 'running').length +
+  extractJobs.value.length)
+const tasksCollapsed = ref(localStorage.getItem('localFiles.tasksCollapsed') === '1')
+function toggleTasks() {
+  tasksCollapsed.value = !tasksCollapsed.value
+  localStorage.setItem('localFiles.tasksCollapsed', tasksCollapsed.value ? '1' : '')
+}
+const baseName = (p: string) => p.split(PATH_SEPARATOR_RE).pop() || p
 
 async function handleExtract(row: FileEntry, password?: string) {
   const running = extracting[row.path]
@@ -488,8 +755,9 @@ async function pollJobs() {
   for (const [path, mine] of Object.entries(extracting)) {
     const job = jobs.find(j => j.id === mine.id)
     if (!job) { delete extracting[path]; continue }
-    if (job.status === 'running') { extracting[path] = job; continue }
+    if (job.status === 'running') { extracting[path] = job; sampleSpeed(job); continue }
     delete extracting[path]
+    delete speeds[job.id]
     finishJob(path, job)
   }
   if (Object.keys(extracting).length === 0) {
@@ -545,6 +813,10 @@ function handleDrop(e: DragEvent) {
 }
 
 function enqueueUploads(files: File[]) {
+  if (readOnlyHere.value) {
+    ElMessage.warning('系统目录只读，不能上传到这里')
+    return
+  }
   const dir = currentPath.value || rootPath.value
   for (const file of files) {
     const item = reactive<UploadItem>({ id: ++uploadSeq, name: file.name, size: file.size, loaded: 0, done: false, error: '' })
@@ -631,7 +903,7 @@ function actionLabels(row: FileEntry): string[] {
   if (previewKind(row)) labels.push('预览')
   if (row.entryType === 'file' && isArchiveName(row.name)) labels.push('解压中')
   if (row.entryType === 'file' && isPkgName(row.name)) labels.push('安装')
-  labels.push('重命名', '删除')
+  labels.push('删除', '更多  ')
   return labels
 }
 const actionColumnWidth = computed(() => {
@@ -648,6 +920,10 @@ function handleCardCommand(cmd: string, item: FileEntry) {
   else if (cmd === 'extract') handleExtract(item)
   else if (cmd === 'install') handleInstall(item)
   else if (cmd === 'rename') handleRename(item)
+  else if (cmd === 'cut') setClipboard('move', [item])
+  else if (cmd === 'copy') setClipboard('copy', [item])
+  else if (cmd === 'props') openAttr(item)
+  else if (cmd === 'md5' || cmd === 'crc32') openHash(item, cmd)
   else if (cmd === 'delete') confirmDelete([item])
 }
 
@@ -674,18 +950,355 @@ async function handleInstall(row: FileEntry) {
   }
 }
 
-onMounted(() => {
-  loadFiles('')
+// 刷新页面后接上还在后台跑的解压任务
+async function resumeRunningJobs() {
+  try {
+    for (const job of await listArchiveJobs()) {
+      if (job.status === 'running') extracting[job.archive] = job
+    }
+    if (Object.keys(extracting).length > 0) pollTimer ??= setInterval(pollJobs, 1000)
+  } catch { /* 拿不到就算了，不影响列表 */ }
+}
+
+// ===== 新建文件夹 =====
+async function handleMkdir() {
+  let value: string
+  try {
+    ({ value } = await ElMessageBox.prompt('文件夹名称', '新建文件夹', {
+      confirmButtonText: '新建',
+      cancelButtonText: '取消',
+      inputValidator: (v: string) => (v.trim() && !/[\\/]/.test(v) ? true : '名称不能为空，也不能包含 / 或 \\'),
+    }))
+  } catch {
+    return
+  }
+  try {
+    await mkdirLocal(currentPath.value || rootPath.value, value.trim())
+    refreshFileList()
+  } catch (error: any) {
+    ElMessage.error(error.message || '新建文件夹失败')
+  }
+}
+
+// ===== 剪切 / 复制 / 粘贴 =====
+const clipboard = ref<{ mode: 'copy' | 'move'; items: { path: string; name: string }[] } | null>(null)
+const clipboardLabel = computed(() => {
+  const items = clipboard.value?.items ?? []
+  return items.length === 1 ? `「${items[0].name}」` : `${items.length} 项`
 })
 
-onUnmounted(() => clearInterval(pollTimer))
+function setClipboard(m: 'copy' | 'move', items: FileEntry[]) {
+  if (items.length === 0) return
+  clipboard.value = { mode: m, items: items.map(i => ({ path: i.path, name: i.name })) }
+}
+
+async function handlePaste() {
+  const c = clipboard.value
+  if (!c) return
+  try {
+    const id = await startPaste(c.items.map(i => i.path), currentPath.value || rootPath.value, c.mode)
+    trackJob(id, c.mode, c.items.length === 1 ? c.items[0].name : `${c.items.length} 项`)
+    if (c.mode === 'move') clipboard.value = null
+  } catch (error: any) {
+    ElMessage.error(error.message || '粘贴失败')
+  }
+}
+
+// ===== 后台任务（复制 / 移动 / 校验）进度 =====
+const opJobs = ref<FileJob[]>([])
+const pasteJobs = computed(() => opJobs.value.filter(j => j.kind === 'copy' || j.kind === 'move'))
+let opTimer: ReturnType<typeof setInterval> | undefined
+
+function jobPercent(j: FileJob | null | undefined): number {
+  if (!j) return 0
+  if (j.status === 'done') return 100
+  return j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0
+}
+
+function trackJob(id: string, kind: FileJob['kind'], title: string): FileJob {
+  opJobs.value.unshift({ id, kind, title, status: 'running', result: null, error: null, done_bytes: 0, total_bytes: 0 })
+  opTimer ??= setInterval(pollOpJobs, 1000)
+  return opJobs.value[0]
+}
+
+async function pollOpJobs() {
+  let jobs: FileJob[]
+  try {
+    jobs = await listFileJobs()
+  } catch {
+    return
+  }
+  for (const mine of opJobs.value) {
+    if (mine.status !== 'running') continue
+    const job = jobs.find(j => j.id === mine.id)
+    if (!job) {
+      Object.assign(mine, { status: 'failed', error: '任务不见了（程序重启过？）' })
+      continue
+    }
+    Object.assign(mine, job)
+    if (job.status === 'running') sampleSpeed(job)
+    else finishOpJob(mine)
+  }
+  if (!opJobs.value.some(j => j.status === 'running')) {
+    clearInterval(opTimer)
+    opTimer = undefined
+  }
+}
+
+function finishOpJob(j: FileJob) {
+  if (j.kind === 'copy' || j.kind === 'move') {
+    const verb = j.kind === 'move' ? '移动' : '复制'
+    if (j.status === 'done') ElMessage.success(`${verb}完成`)
+    else if (j.status === 'cancelled') ElMessage.info(`已取消${verb}，没完成的部分已清理`)
+    refreshFileList()
+  }
+  // 成功 / 取消的过几秒从列表消失，失败的留着看原因
+  if (j.status !== 'failed') setTimeout(() => { opJobs.value = opJobs.value.filter(x => x !== j) }, 3000)
+}
+
+// ===== 校验 =====
+const hashView = reactive({ visible: false, algo: 'md5' as 'md5' | 'crc32', name: '', job: null as FileJob | null })
+
+async function openHash(row: FileEntry, algo: 'md5' | 'crc32') {
+  try {
+    const id = await startHash(row.path, algo)
+    Object.assign(hashView, { visible: true, algo, name: row.name, job: trackJob(id, algo, row.name) })
+  } catch (error: any) {
+    ElMessage.error(error.message || '校验失败')
+  }
+}
+
+function onHashClosed() {
+  if (hashView.job?.status === 'running') cancelFileJob(hashView.job.id)
+}
+
+/** 局域网 http 页面没有 navigator.clipboard，退回到 execCommand */
+function copyText(text: string) {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => ElMessage.success('已复制'))
+    return
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  document.body.appendChild(ta)
+  ta.select()
+  document.execCommand('copy')
+  ta.remove()
+  ElMessage.success('已复制')
+}
+
+// ===== 属性与权限 =====
+const KIND_LABEL: Record<StatInfo['kind'], string> = { file: '文件', directory: '文件夹', symlink: '符号链接', other: '其他' }
+const attr = reactive({ visible: false, loading: false, saving: false, info: null as StatInfo | null, bits: [] as boolean[], special: 0, octal: '', recursive: false })
+
+function fmtUnix(sec: number): string {
+  return new Date(sec * 1000).toLocaleString('zh-CN')
+}
+
+function parentOf(path: string): string {
+  const i = path.replace(/[\\/]+$/, '').search(/[\\/][^\\/]*$/)
+  return i <= 0 ? '/' : path.slice(0, i)
+}
+
+function applyMode(m: number) {
+  attr.special = m & 0o7000
+  attr.bits = Array.from({ length: 9 }, (_, i) => (m & (1 << (8 - i))) !== 0)
+  attr.octal = (m & 0o7777).toString(8).padStart(3, '0')
+}
+
+function bitsToOctal() {
+  const m = attr.bits.reduce((acc, on, i) => (on ? acc | (1 << (8 - i)) : acc), attr.special)
+  attr.octal = m.toString(8).padStart(3, '0')
+}
+
+function octalToBits(v: string) {
+  if (/^[0-7]{3,4}$/.test(v)) {
+    const keep = attr.octal
+    applyMode(parseInt(v, 8))
+    attr.octal = keep
+  }
+}
+
+async function loadAttr(path: string) {
+  attr.loading = true
+  try {
+    attr.info = await statLocal(path)
+    applyMode(attr.info.mode)
+  } catch (error: any) {
+    ElMessage.error(error.message || '读取属性失败')
+    attr.visible = false
+  } finally {
+    attr.loading = false
+  }
+}
+
+function openAttr(row: FileEntry) {
+  Object.assign(attr, { visible: true, info: null, recursive: false })
+  loadAttr(row.path)
+}
+
+async function saveMode() {
+  if (!attr.info) return
+  attr.saving = true
+  try {
+    ElMessage.success(await chmodLocal(attr.info.path, attr.octal, attr.recursive))
+    await loadAttr(attr.info.path)
+  } catch (error: any) {
+    ElMessage.error(error.message || '修改权限失败')
+  } finally {
+    attr.saving = false
+  }
+}
+
+onMounted(() => {
+  openSavedPath(true)
+  resumeRunningJobs()
+})
+
+onUnmounted(() => {
+  clearInterval(pollTimer)
+  clearInterval(opTimer)
+})
 </script>
 
 <script lang="ts">
-export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFilled, Picture, Download } from '@element-plus/icons-vue'
+export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFilled, Picture, Download, Back, FolderAdd, Scissor, CopyDocument, ArrowDown } from '@element-plus/icons-vue'
 </script>
 
 <style scoped lang="scss">
+.nav-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 320px;
+  overflow: hidden;
+
+  :deep(.el-breadcrumb) {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :deep(.el-breadcrumb__item) {
+    float: none;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .crumb-link {
+    white-space: nowrap;
+  }
+}
+
+.mode-switch {
+  flex-shrink: 0;
+}
+
+.task-speed {
+  flex-shrink: 0;
+  min-width: 80px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.readonly-tag {
+  margin-right: 4px;
+}
+
+.up-hint {
+  margin-left: 8px;
+}
+
+.clipboard-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 13px;
+
+  &__text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.attr-body {
+  min-height: 120px;
+}
+
+.attr-section {
+  margin: 16px 0 8px;
+  font-weight: 600;
+}
+
+.attr-muted {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.perm-table {
+  border-collapse: collapse;
+
+  th, td {
+    padding: 2px 18px 2px 0;
+    text-align: center;
+    font-weight: normal;
+  }
+
+  .perm-who {
+    text-align: left;
+    color: var(--el-text-color-regular);
+  }
+}
+
+.perm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.perm-octal {
+  width: 72px;
+}
+
+.hash-name {
+  margin-bottom: 12px;
+  color: var(--el-text-color-regular);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hash-value {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  code {
+    flex: 1;
+    padding: 8px 10px;
+    border-radius: 4px;
+    background: var(--el-fill-color-light);
+    font-family: ui-monospace, Menlo, monospace;
+    word-break: break-all;
+  }
+}
+
+.hash-hint {
+  margin-top: 8px;
+}
 .row-actions {
   display: flex;
   justify-content: flex-end;
@@ -795,11 +1408,45 @@ export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFil
   font-size: 12px;
 }
 
+.task-panel {
+  border-bottom: 1px solid #e0e0e0;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 20px;
+    font-size: 13px;
+    color: var(--el-text-color-regular);
+    cursor: pointer;
+    user-select: none;
+
+    &:hover {
+      background: var(--el-fill-color-light);
+    }
+  }
+
+  &__arrow {
+    transition: transform 0.2s;
+
+    &.collapsed {
+      transform: rotate(-90deg);
+    }
+  }
+
+  &__toggle {
+    margin-left: auto;
+    color: var(--el-color-primary);
+  }
+
+  &__body {
+    max-height: 200px;
+    overflow-y: auto;
+  }
+}
+
 .upload-list {
   padding: 8px 20px;
-  border-bottom: 1px solid #e0e0e0;
-  max-height: 160px;
-  overflow-y: auto;
 
   .upload-item {
     display: flex;
@@ -839,6 +1486,7 @@ export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFil
 
 .breadcrumb-bar {
   display: flex;
+  flex-wrap: wrap; // 窄屏时按钮换到下一行，面包屑不被挤成竖排
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -923,10 +1571,18 @@ export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFil
 
 :deep(.directory-row) {
   cursor: pointer;
+}
 
-  &:hover {
-    background-color: #f5f7fa;
-  }
+// 悬停时整行变色，包括右侧固定的操作列（它有自己的底色，不跟着行走）
+:deep(.el-table__body tr:hover > td.el-table__cell),
+:deep(.el-table__body tr.hover-row > td.el-table__cell) {
+  background-color: var(--el-table-row-hover-bg-color) !important;
+}
+
+// 去掉单元格背景的渐变：固定列和普通列是分开绘制的，渐变途中被重绘打断时
+// 普通列会停在悬停色上（移开后残留半行高亮）
+:deep(.el-table__body td.el-table__cell) {
+  transition: none;
 }
 
 :deep(.el-table__row) {

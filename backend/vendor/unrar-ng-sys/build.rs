@@ -95,7 +95,9 @@ fn main() {
         .define("_FILE_OFFSET_BITS", Some("64"))
         .define("_LARGEFILE_SOURCE", None)
         .define("RAR_SMP", None)
-        .define("RARDLL", None);
+        .define("RARDLL", None)
+        // baidu-ps5: the PS5 build uses opt-level "s"; UnRAR is CPU-bound, keep it at -O3.
+        .opt_level(3);
 
     // UNRAR_NG_FORCE_UTF8 commits Linux/BSD wide<->8bit filename conversions to
     // the same locale-independent WideToUtf / UtfToWide path that macOS has

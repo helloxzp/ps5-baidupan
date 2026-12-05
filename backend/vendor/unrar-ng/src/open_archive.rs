@@ -771,6 +771,119 @@ impl OpenArchive<Process, CursorBeforeFile> {
         self.process_file::<Extract>(None, Some(&dest))
     }
 
+    /// Like [`extract_to`](Self::extract_to), but checks `abort` on every chunk UnRAR writes,
+    /// so a single huge file can be cancelled mid-way (baidu-ps5 addition).
+    /// A cancelled extraction returns an error and leaves the partial file behind.
+    pub fn extract_to_abortable<P: AsRef<Path>>(
+        self,
+        file: P,
+        abort: &std::sync::atomic::AtomicBool,
+    ) -> UnrarResult<OpenArchive<Process, CursorBeforeHeader>> {
+        extern "C" fn callback(
+            msg: native::UINT,
+            user_data: native::LPARAM,
+            _p1: native::LPARAM,
+            p2: native::LPARAM,
+        ) -> c_int {
+            let abort = unsafe { &*(user_data as *const std::sync::atomic::AtomicBool) };
+            match msg {
+                // the next volume is missing: stop instead of asking
+                native::UCM_CHANGEVOLUMEW if p2 == native::RAR_VOL_ASK => -1,
+                // baidu-ps5 hook in UnpRead (rdwrfn.cpp): -1 stops reading. Do NOT answer -1 to
+                // UCM_PROCESSDATA: that path throws a C++ exception, which hangs on PS5.
+                0x5053 if abort.load(std::sync::atomic::Ordering::Relaxed) => -1,
+                _ => 0,
+            }
+        }
+        let dest = pathed::construct(file.as_ref());
+        unsafe {
+            native::RARSetCallback(
+                self.handle.0.as_ptr(),
+                Some(callback),
+                abort as *const _ as native::LPARAM,
+            );
+        }
+        let code = Code::from(pathed::process_file(
+            self.handle.0.as_ptr(),
+            private::Operation::Extract as i32,
+            None,
+            Some(&dest),
+        ));
+        let next = OpenArchive {
+            extra: CursorBeforeHeader,
+            damaged: self.damaged,
+            handle: self.handle,
+            flags: self.flags,
+            marker: std::marker::PhantomData,
+        };
+        match code {
+            Code::Success => Ok(next),
+            _ => Err(UnrarError::from(code, When::Process)),
+        }
+    }
+
+    /// Decompresses the file (with CRC check, like `test`) and hands every chunk to `sink`
+    /// instead of letting UnRAR write it (baidu-ps5 addition: the caller batches writes).
+    /// Stops when `sink` returns false or `abort` is set; then an error is returned.
+    pub fn process_to<F: FnMut(&[u8]) -> bool>(
+        self,
+        mut sink: F,
+        abort: &std::sync::atomic::AtomicBool,
+    ) -> UnrarResult<OpenArchive<Process, CursorBeforeHeader>> {
+        struct Ctx<'a> {
+            sink: &'a mut dyn FnMut(&[u8]) -> bool,
+            abort: &'a std::sync::atomic::AtomicBool,
+            stop: bool,
+        }
+        extern "C" fn callback(
+            msg: native::UINT,
+            user_data: native::LPARAM,
+            p1: native::LPARAM,
+            p2: native::LPARAM,
+        ) -> c_int {
+            let ctx = unsafe { &mut *(user_data as *mut Ctx) };
+            match msg {
+                native::UCM_CHANGEVOLUMEW if p2 == native::RAR_VOL_ASK => -1,
+                native::UCM_PROCESSDATA => {
+                    if !ctx.stop {
+                        let data = unsafe { std::slice::from_raw_parts(p1 as *const u8, p2 as usize) };
+                        ctx.stop = !(ctx.sink)(data);
+                    }
+                    0 // never -1 here: that path throws a C++ exception, which hangs on PS5
+                }
+                // baidu-ps5 hook in UnpRead (rdwrfn.cpp): -1 stops reading.
+                0x5053 if ctx.stop || ctx.abort.load(std::sync::atomic::Ordering::Relaxed) => -1,
+                _ => 0,
+            }
+        }
+        let mut ctx = Ctx { sink: &mut sink, abort, stop: false };
+        unsafe {
+            native::RARSetCallback(
+                self.handle.0.as_ptr(),
+                Some(callback),
+                &mut ctx as *mut Ctx as native::LPARAM,
+            );
+        }
+        let code = Code::from(pathed::process_file(
+            self.handle.0.as_ptr(),
+            private::Operation::Test as i32,
+            None,
+            None,
+        ));
+        let next = OpenArchive {
+            extra: CursorBeforeHeader,
+            damaged: self.damaged,
+            handle: self.handle,
+            flags: self.flags,
+            marker: std::marker::PhantomData,
+        };
+        match code {
+            Code::Success if !ctx.stop => Ok(next),
+            Code::Success => Err(UnrarError::from(Code::Unknown, When::Process)),
+            _ => Err(UnrarError::from(code, When::Process)),
+        }
+    }
+
     /// extracting into a directory if the filename has unicode characters
     /// does not work on Linux, so we must specify the full path for Linux
     fn dir_extract(

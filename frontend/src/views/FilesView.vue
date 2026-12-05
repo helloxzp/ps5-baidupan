@@ -817,6 +817,7 @@ async function loadFiles(
       fileList.value = data.list
       currentDir.value = dir
       uiPrefsStore.setLastNetdiskDir(ownerUid, dir)
+      syncDirToUrl(dir)
       // 与桌面端 el-table 换数据后清空勾选一致（含切目录 / 刷新 / 排序）
       selectedFiles.value = []
     }
@@ -1643,7 +1644,16 @@ async function exitSearch(options: { keepExpanded?: boolean } = {}) {
 }
 
 // 进入页面 / 切换账号时的起始目录：开启「保留网盘目录」时回到该账号上次浏览的目录，否则根目录
+// 当前目录写进地址栏（?dir=），刷新页面时原样恢复；离开本页后不再改地址
+function syncDirToUrl(dir: string) {
+  if (route.path !== '/files') return
+  const want = dir === '/' ? undefined : dir
+  if (route.query.dir === want) return
+  void router.replace({ query: { ...route.query, dir: want } })
+}
+
 function getInitialDir(): string {
+  if (typeof route.query.dir === 'string' && route.query.dir) return route.query.dir
   if (!uiPrefsStore.rememberNetdiskPath) return '/'
   return uiPrefsStore.getLastNetdiskDir(authStore.activeUid) ?? '/'
 }
@@ -2599,10 +2609,18 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
 
 :deep(.directory-row) {
   cursor: pointer;
+}
 
-  &:hover {
-    background-color: #f5f7fa;
-  }
+// 悬停时整行变色，包括右侧固定的操作列（它有自己的底色，不跟着行走）
+:deep(.el-table__body tr:hover > td.el-table__cell),
+:deep(.el-table__body tr.hover-row > td.el-table__cell) {
+  background-color: var(--el-table-row-hover-bg-color) !important;
+}
+
+// 去掉单元格背景的渐变：固定列和普通列是分开绘制的，渐变途中被重绘打断时
+// 普通列会停在悬停色上（移开后残留半行高亮）
+:deep(.el-table__body td.el-table__cell) {
+  transition: none;
 }
 
 // 「定位到网盘」目标行：常亮浅底色 + 进入时闪烁两次

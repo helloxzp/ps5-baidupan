@@ -4062,9 +4062,53 @@ impl FolderDownloadManager {
             //    可恢复、也没有待办可补，不会再有完成事件来驱动终态判定，文件夹会一直停在
             //    downloading。这里主动判一次（有子任务在跑时该方法直接返回）。
             self.finalize_folder_if_done(folder_id).await;
+            self.fail_if_stranded(folder_id).await;
         }
 
         Ok(())
+    }
+
+    /// 继续之后仍然无事可做：没有子任务、待办也空了，但完成数够不到总数（下载记录在
+    /// 旧版本里丢过）。不会再有事件推动它，文件夹会永远停在 downloading，这里直接
+    /// 把缺的文件记为失败、置终态，提示用户重新下载补齐。只在「继续」时检查：下载
+    /// 途中子任务交接的瞬间也可能短暂满足这些条件。
+    async fn fail_if_stranded(&self, folder_id: &str) {
+        let owner_uid = match self.folders.read().await.get(folder_id) {
+            Some(f) => f.owner_uid,
+            None => return,
+        };
+        if let Some(dm) = self.download_manager_for(owner_uid).await {
+            if !dm.get_tasks_by_group(folder_id).await.is_empty() {
+                return;
+            }
+        }
+        let missing = {
+            let mut folders = self.folders.write().await;
+            let Some(f) = folders.get_mut(folder_id) else { return };
+            let done = f.completed_count + f.skipped_count + f.failed_count;
+            if !f.scan_completed
+                || !f.pending_files.is_empty()
+                || done >= f.total_files
+                || matches!(f.status, FolderStatus::Completed | FolderStatus::Failed | FolderStatus::Cancelled)
+            {
+                return;
+            }
+            let missing = f.total_files - done;
+            f.failed_count += missing;
+            missing
+        };
+        warn!("文件夹 {} 没有可下载的文件，但还差 {} 个，置为失败", folder_id, missing);
+        self.finalize_folder_if_done(folder_id).await;
+        let mut folders = self.folders.write().await;
+        if let Some(f) = folders.get_mut(folder_id) {
+            if f.status == FolderStatus::Failed {
+                f.error = Some(format!(
+                    "{missing} 个文件的下载记录丢失，无法继续；请删除任务（保留本地文件）后重新下载，遇到同名文件选「跳过」"
+                ));
+                drop(folders);
+                self.persist_folder(folder_id).await;
+            }
+        }
     }
 
     /// 取消文件夹下载
@@ -4433,13 +4477,22 @@ impl FolderDownloadManager {
             }
         };
 
-        // 1) 已有子任务承载的相对路径（活跃 + 已恢复）；pending 为空时用不上，不必查
+        let pm_opt = self.persistence_manager.read().await.clone();
+
+        // 1) 已有子任务承载的相对路径；pending 为空时用不上，不必查。
+        //    只算已经落盘的子任务：恢复时补出来的暂停任务、等待队列里还没启动的任务
+        //    都只活在内存里（见 drop_pending_file_after_persist），这时把它们的文件
+        //    剔出 pending，再重启一次这些文件就两头都没了，文件夹永远差几个文件。
         let mut covered: HashSet<String> = HashSet::new();
         if pending_before > 0 {
-            if let Some(dm) = self.download_manager_for(owner_uid).await {
-                for task in dm.get_tasks_by_group(folder_id).await {
+            if let (Some(dm), Some(pm)) = (self.download_manager_for(owner_uid).await, pm_opt.as_ref()) {
+                let tasks = dm.get_tasks_by_group(folder_id).await;
+                let pm_guard = pm.lock().await;
+                for task in tasks {
                     if let Some(rp) = task.relative_path {
-                        covered.insert(rp);
+                        if pm_guard.task_exists(&task.id) {
+                            covered.insert(rp);
+                        }
                     }
                 }
             }
@@ -4447,7 +4500,6 @@ impl FolderDownloadManager {
 
         // 2) 已完成并归档到历史库的文件
         let mut history = Vec::new();
-        let pm_opt = self.persistence_manager.read().await.clone();
         if let Some(pm) = pm_opt {
             let pm_guard = pm.lock().await;
             if let Some(db) = pm_guard.history_db() {

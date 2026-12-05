@@ -8,11 +8,20 @@ const apiClient = axios.create({
     timeout: 30000,
 })
 
+/** 「其他目录」模式：所有本地文件接口都带上 all=true，可访问整个文件系统 */
+let scopeAll = false
+export function setScopeAll(all: boolean) {
+    scopeAll = all
+}
+
 apiClient.interceptors.request.use(
     (config) => {
         const token = localStorage.getItem(WEB_AUTH_ACCESS_TOKEN_KEY)
         if (token) {
             config.headers.Authorization = `Bearer ${token}`
+        }
+        if (scopeAll) {
+            config.params = { ...config.params, all: true }
         }
         return config
     },
@@ -142,7 +151,7 @@ export function localFileUrl(path: string, inline = false): string {
     if (token) {
         document.cookie = `${WEB_AUTH_ACCESS_TOKEN_KEY}=${token}; path=/api/v1/local-files; SameSite=Strict`
     }
-    return `/api/v1/local-files/download?path=${encodeURIComponent(path)}${inline ? '&inline=true' : ''}`
+    return `/api/v1/local-files/download?path=${encodeURIComponent(path)}${inline ? '&inline=true' : ''}${scopeAll ? '&all=true' : ''}`
 }
 
 /** 让浏览器直接下载（大文件不经过内存） */
@@ -160,4 +169,70 @@ export async function renameLocalFile(path: string, newName: string): Promise<vo
     if (response.data.code !== 0) {
         throw new Error(response.data.message || '重命名失败')
     }
+}
+
+// ===== 文件管理：新建文件夹、属性与权限、复制 / 移动、校验 =====
+
+async function call<T>(promise: Promise<{ data: ApiResponse<T> }>, fallback: string): Promise<T> {
+    const { data } = await promise
+    if (data.code !== 0) throw new Error(data.message || fallback)
+    return data.data as T
+}
+
+export function mkdirLocal(dir: string, name: string): Promise<string> {
+    return call(apiClient.post('/local-files/mkdir', { dir, name }), '新建文件夹失败')
+}
+
+export interface StatInfo {
+    path: string
+    name: string
+    kind: 'file' | 'directory' | 'symlink' | 'other'
+    link_target: string | null
+    size: number
+    /** 权限位，如 0o755 */
+    mode: number
+    uid: number
+    gid: number
+    modified: number
+    accessed: number
+    changed: number
+    files: number
+    dirs: number
+    /** 文件夹统计超时，数字不全 */
+    partial: boolean
+}
+
+export function statLocal(path: string): Promise<StatInfo> {
+    return call(apiClient.get('/local-files/stat', { params: { path }, timeout: 60000 }), '读取属性失败')
+}
+
+export function chmodLocal(path: string, mode: string, recursive: boolean): Promise<string> {
+    return call(apiClient.post('/local-files/chmod', { path, mode, recursive }, { timeout: 0 }), '修改权限失败')
+}
+
+export interface FileJob {
+    id: string
+    kind: 'copy' | 'move' | 'md5' | 'crc32'
+    title: string
+    status: 'running' | 'done' | 'failed' | 'cancelled'
+    result: string | null
+    error: string | null
+    done_bytes: number
+    total_bytes: number
+}
+
+export function startHash(path: string, algo: 'md5' | 'crc32'): Promise<string> {
+    return call(apiClient.post('/local-files/hash', { path, algo }), '校验失败')
+}
+
+export function startPaste(sources: string[], destDir: string, mode: 'copy' | 'move'): Promise<string> {
+    return call(apiClient.post('/local-files/paste', { sources, dest_dir: destDir, mode }), '粘贴失败')
+}
+
+export function listFileJobs(): Promise<FileJob[]> {
+    return call(apiClient.get('/local-files/jobs'), '获取任务失败')
+}
+
+export async function cancelFileJob(id: string): Promise<void> {
+    await apiClient.post(`/local-files/jobs/${id}/cancel`)
 }

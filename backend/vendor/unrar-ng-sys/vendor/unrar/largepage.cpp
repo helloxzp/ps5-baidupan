@@ -167,9 +167,38 @@ bool LargePageAlloc::AssignConfirmation()
 }
 
 
+#if !defined(_WIN_ALL) && defined(RARDLL)
+// baidu-ps5: a big dictionary window (up to 4 GB) is mmap'ed and mlock'ed, so the PS5 does not
+// page it out: an unlocked window was paged out once the output passed the window size, and
+// every look-back into it waited for a page-in (measured: thousands of major faults per second,
+// extraction down from ~70 to ~20 MB/s). If locking fails the mapping is still used as is.
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <errno.h>
+extern "C" { int bdps5_window_lock_errno=-1; } // -1 not tried, 0 locked, else errno of mlock
+static struct { void *Addr; size_t Size; } Bdps5Maps[8];
+static const size_t BDPS5_MIN_LOCK=256u<<20;
+#endif
+
 void* LargePageAlloc::new_large(size_t Size)
 {
   void *Allocated=nullptr;
+#if !defined(_WIN_ALL) && defined(RARDLL)
+  if (Size>=BDPS5_MIN_LOCK)
+    for (auto &M:Bdps5Maps)
+      if (M.Addr==nullptr)
+      {
+        void *P=mmap(nullptr,Size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+        if (P==MAP_FAILED)
+          break;
+        struct rlimit Inf={RLIM_INFINITY,RLIM_INFINITY};
+        setrlimit(RLIMIT_MEMLOCK,&Inf);
+        bdps5_window_lock_errno=mlock(P,Size)==0 ? 0:errno;
+        M.Addr=P;
+        M.Size=Size;
+        return P;
+      }
+#endif
 
 #ifdef ALLOW_LARGE_PAGES
   if (UseLargePages && Size>=PageSize)
@@ -187,6 +216,16 @@ void* LargePageAlloc::new_large(size_t Size)
 
 bool LargePageAlloc::delete_large(void *Addr)
 {
+#if !defined(_WIN_ALL) && defined(RARDLL)
+  if (Addr!=nullptr)
+    for (auto &M:Bdps5Maps)
+      if (M.Addr==Addr)
+      {
+        munmap(Addr,M.Size); // also drops the lock
+        M.Addr=nullptr;
+        return true;
+      }
+#endif
 #ifdef ALLOW_LARGE_PAGES
   if (Addr!=nullptr)
     for (size_t I=0;I<LargeAlloc.size();I++)

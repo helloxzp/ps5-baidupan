@@ -176,15 +176,15 @@ pub struct InstallRequest {
 }
 
 /// `POST /api/v1/pkg/install {path}`：返回成功表示系统已接受，安装在主机后台进行。
-pub async fn install_pkg(State(state): State<AppState>, Json(req): Json<InstallRequest>) -> Json<ApiResponse<String>> {
-    let (download_dir, port) = {
-        let c = state.config.read().await;
-        (c.download.download_dir.clone(), c.server.port)
-    };
-    let download_dir = download_dir.canonicalize().unwrap_or(download_dir);
-    let path = match PathBuf::from(&req.path).canonicalize() {
-        Ok(p) if p.starts_with(&download_dir) && p.is_file() => p,
-        _ => return Json(ApiResponse::error(400, "只能安装下载目录里的文件".to_string())),
+pub async fn install_pkg(
+    State(state): State<AppState>,
+    axum::extract::Query(scope): axum::extract::Query<crate::server::handlers::local_files::Scope>,
+    Json(req): Json<InstallRequest>,
+) -> Json<ApiResponse<String>> {
+    let port = state.config.read().await.server.port;
+    let path = match crate::server::handlers::local_files::resolve(&state, &req.path, scope.all).await {
+        Some(p) if p.is_file() => p,
+        _ => return Json(ApiResponse::error(400, "文件不存在或不在下载目录内".to_string())),
     };
     let mut magic = [0u8; 4];
     let is_pkg = std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"\x7FCNT";

@@ -314,12 +314,12 @@
               <span class="stat-label">速度:</span>
               <span class="stat-value speed">{{ formatSpeed(item.speed || 0) }}</span>
             </div>
-            <div class="stat-item" v-if="item.status === 'downloading' && item.type === 'file'">
+            <div class="stat-item" v-if="item.status === 'downloading'">
               <span class="stat-label">剩余时间:</span>
               <span class="stat-value">{{
                   formatETA(calculateETA({
                     total_size: item.total_size || 0,
-                    downloaded_size: item.downloaded_size || 0,
+                    downloaded_size: (item.downloaded_size || 0) + (item.skipped_size || 0),
                     speed: item.speed || 0
                   } as any))
                 }}</span>

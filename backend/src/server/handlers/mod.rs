@@ -18,6 +18,7 @@ pub mod file;
 pub mod filesystem;
 pub mod folder_download;
 pub mod local_files;
+pub mod file_ops;
 pub mod share;
 pub mod share_sync;
 pub mod system;

@@ -55,6 +55,16 @@ ComprDataIO::~ComprDataIO()
 
 int ComprDataIO::UnpRead(byte *Addr,size_t Count)
 {
+#ifdef RARDLL
+  // baidu-ps5: cancellation without C++ exceptions (throwing hangs the process on PS5).
+  // The callback answers -1 to message 0x5053 when the caller wants to stop; a -1 read
+  // ends the unpack loop like a read error, and the DLL returns an error code normally.
+  {
+    CommandData *Cmd=((Archive *)SrcFile)->GetCommandData();
+    if (Cmd->Callback!=NULL && Cmd->Callback(0x5053,Cmd->UserData,0,0)==-1)
+      return -1;
+  }
+#endif
 #ifndef RAR_NOCRYPT
   // In case of encryption we need to align read size to encryption 
   // block size. We can do it by simple masking, because unpack read code
