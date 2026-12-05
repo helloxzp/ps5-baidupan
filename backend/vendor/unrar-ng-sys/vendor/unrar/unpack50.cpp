@@ -351,6 +351,8 @@ void Unpack::UnpWriteBuf()
             }
           }
 
+          if (FarWinSize!=0)
+            FarSaveRaw(Mem,BlockLength);
           byte *OutMem=ApplyFilter(Mem,BlockLength,flt);
 
           Filters[I].Type=FILTER_NONE;

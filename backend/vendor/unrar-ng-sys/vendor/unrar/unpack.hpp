@@ -281,6 +281,19 @@ class Unpack:PackDef
     FragmentedWindow FragWindow;
     bool Fragmented;
 
+    // baidu-ps5: far matches, see FarCopy in unpack.cpp.
+    struct FarSeg {uint64 Pos,Size,RawPos;};
+    void FarCopy(uint Length,size_t Distance);
+    bool FarRead(byte *Buf,size_t Size,uint64 Pos);
+    void FarSaveRaw(const byte *Data,size_t Size);
+    size_t FarWinSize; // Real dictionary size when the window is capped, else 0.
+    int FarFd,FarRawFd;
+    uint64 FarRawSize;
+    std::vector<FarSeg> FarSegs;
+  public:
+    bool FarAllowed; // Set per file by the caller: archive is not solid.
+  private:
+
 
     int64 DestUnpSize;
 

@@ -39,7 +39,7 @@ class LargePageAlloc
     {
       T *Allocated=(T*)new_large(Size*sizeof(T));
       if (Allocated==nullptr)
-        Allocated=Clear ? new T[Size]{} : new T[Size];
+        Allocated=Clear ? new (std::nothrow) T[Size]{} : new (std::nothrow) T[Size]; // baidu-ps5: no throw
       return Allocated;
     }
 

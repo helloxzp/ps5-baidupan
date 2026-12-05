@@ -904,6 +904,7 @@ bool CmdExtract::ExtractCurrentFile(Archive &Arc,size_t HeaderSize,bool &Repeat)
           {
             try
             {
+              Unp->FarAllowed=!Arc.Solid;
               Unp->Init(Arc.FileHead.WinSize,Arc.FileHead.Solid);
             }
             catch (std::bad_alloc)

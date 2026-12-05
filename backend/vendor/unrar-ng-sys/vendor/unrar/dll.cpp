@@ -31,7 +31,14 @@ HANDLE PASCAL RAROpenArchive(struct RAROpenArchiveData *r)
 
 HANDLE PASCAL RAROpenArchiveEx(struct RAROpenArchiveDataEx *r)
 {
-  DataSet *Data=nullptr;
+  DataSet *volatile Data=nullptr; // volatile: read after longjmp
+  Bdps5Jump Jump;
+  if (setjmp(Jump.Buf)!=0)
+  {
+    r->OpenResult=Data!=nullptr && Data->Cmd.DllError!=0 ? Data->Cmd.DllError : RarErrorToDll(Jump.Code);
+    delete Data;
+    return NULL;
+  }
   try
   {
     ErrHandler.Clean();
@@ -183,6 +190,9 @@ HANDLE PASCAL RAROpenArchiveEx(struct RAROpenArchiveDataEx *r)
 int PASCAL RARCloseArchive(HANDLE hArcData)
 {
   DataSet *Data=(DataSet *)hArcData;
+  Bdps5Jump Jump;
+  if (setjmp(Jump.Buf)!=0)
+    return Data->Cmd.DllError!=0 ? Data->Cmd.DllError : RarErrorToDll(Jump.Code);
   try
   {
     bool Success=Data==NULL ? false:Data->Arc.Close();
@@ -223,6 +233,9 @@ int PASCAL RARReadHeader(HANDLE hArcData,struct RARHeaderData *D)
 int PASCAL RARReadHeaderEx(HANDLE hArcData,struct RARHeaderDataEx *D)
 {
   DataSet *Data=(DataSet *)hArcData;
+  Bdps5Jump Jump;
+  if (setjmp(Jump.Buf)!=0)
+    return Data->Cmd.DllError!=0 ? Data->Cmd.DllError : RarErrorToDll(Jump.Code);
   try
   {
     if ((Data->HeaderSize=(int)Data->Arc.SearchBlock(HEAD_FILE))<=0)
@@ -346,6 +359,9 @@ int PASCAL RARReadHeaderEx(HANDLE hArcData,struct RARHeaderDataEx *D)
 int PASCAL ProcessFile(HANDLE hArcData,int Operation,char *DestPath,char *DestName,wchar *DestPathW,wchar *DestNameW)
 {
   DataSet *Data=(DataSet *)hArcData;
+  Bdps5Jump Jump;
+  if (setjmp(Jump.Buf)!=0)
+    return Data->Cmd.DllError!=0 ? Data->Cmd.DllError : RarErrorToDll(Jump.Code);
   try
   {
     Data->Cmd.DllError=0;
@@ -447,6 +463,17 @@ int PASCAL ProcessFile(HANDLE hArcData,int Operation,char *DestPath,char *DestNa
 }
 
 
+// baidu-ps5: test hook for the Bdps5Jump error path (archive.rs tests).
+extern "C" int bdps5_jump_test()
+{
+  Bdps5Jump Jump;
+  if (setjmp(Jump.Buf)!=0)
+    return Jump.Code;
+  ErrHandler.Exit(RARX_CRC);
+  return -1;
+}
+
+
 int PASCAL RARProcessFile(HANDLE hArcData,int Operation,char *DestPath,char *DestName)
 {
   return ProcessFile(hArcData,Operation,DestPath,DestName,NULL,NULL);
@@ -514,6 +541,9 @@ int PASCAL RARExtractAll(HANDLE hArcData,char *DestPath)
 int PASCAL RARExtractAllW(HANDLE hArcData,wchar *DestPath)
 {
   DataSet *Data=(DataSet *)hArcData;
+  Bdps5Jump Jump;
+  if (setjmp(Jump.Buf)!=0)
+    return Data->Cmd.DllError!=0 ? Data->Cmd.DllError : RarErrorToDll(Jump.Code);
   try
   {
     Data->Cmd.DllError=0;

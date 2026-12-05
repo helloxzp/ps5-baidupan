@@ -49,7 +49,7 @@ void FragmentedWindow::Init(size_t WinSize)
       Size-=Size/32;
     }
     if (NewMem==NULL)
-      throw std::bad_alloc();
+      ErrHandler.MemoryError(); // baidu-ps5: no throw, see errhnd.hpp
 
     // Clean the window to generate the same output when unpacking corrupt
     // RAR files, which may access to unused areas of sliding dictionary.
@@ -61,7 +61,7 @@ void FragmentedWindow::Init(size_t WinSize)
     BlockNum++;
   }
   if (TotalSize<WinSize) // Not found enough free blocks.
-    throw std::bad_alloc();
+    ErrHandler.MemoryError(); // baidu-ps5: no throw, see errhnd.hpp
   LastAllocated=WinSize;
 }
 

@@ -32,6 +32,11 @@ _forceinline void Unpack::CopyString(uint Length,size_t Distance)
     // If first window hasn't filled yet and it points outside of window,
     // set data to 0 instead of copying preceding file data, so result doesn't
     // depend on previously extracted files in non-solid archive.
+    if (Distance>MaxWinSize && FarWinSize!=0)
+    {
+      FarCopy(Length,Distance);
+      return;
+    }
     if (Distance>MaxWinSize || !FirstWinDone)
     {
       // Fill area of specified length with 0 instead of returning.

@@ -40,22 +40,18 @@ pub struct JobView {
     cpu_ms: u64,
     /// 本进程累计缺页（需要读盘 / 换入的）次数：看解压是否在等内存换入
     major_faults: u64,
-    /// UnRAR 大字典窗口能否锁在内存：-1 没用到，0 锁住了，其他是 mlock 的 errno
-    window_lock: i32,
+    /// 本进程常驻内存峰值（MiB）
+    max_rss_mib: u64,
 }
 
-extern "C" {
-    static bdps5_window_lock_errno: std::ffi::c_int;
-}
-
-/// (CPU 毫秒, 硬缺页次数)
-fn process_usage() -> (u64, u64) {
+/// (CPU 毫秒, 硬缺页次数, 常驻内存峰值 MiB)
+fn process_usage() -> (u64, u64, u64) {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
-        return (0, 0);
+        return (0, 0, 0);
     }
     let ms = |t: libc::timeval| t.tv_sec as u64 * 1000 + t.tv_usec as u64 / 1000;
-    (ms(ru.ru_utime) + ms(ru.ru_stime), ru.ru_majflt as u64)
+    (ms(ru.ru_utime) + ms(ru.ru_stime), ru.ru_majflt as u64, ru.ru_maxrss as u64 / 1024) // maxrss 单位 KiB
 }
 
 #[derive(Deserialize)]
@@ -141,7 +137,7 @@ pub fn busy(path: &std::path::Path) -> bool {
 }
 
 pub async fn list_jobs() -> Json<ApiResponse<Vec<JobView>>> {
-    let (cpu_ms, major_faults) = process_usage();
+    let (cpu_ms, major_faults, max_rss_mib) = process_usage();
     let jobs = JOBS.lock().unwrap();
     let views = jobs
         .iter()
@@ -156,7 +152,7 @@ pub async fn list_jobs() -> Json<ApiResponse<Vec<JobView>>> {
             total_bytes: j.progress.total.load(Ordering::Relaxed),
             cpu_ms,
             major_faults,
-            window_lock: unsafe { bdps5_window_lock_errno },
+            max_rss_mib,
         })
         .collect();
     Json(ApiResponse::success(views))

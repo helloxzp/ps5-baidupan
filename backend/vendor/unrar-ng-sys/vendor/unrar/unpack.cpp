@@ -15,6 +15,93 @@
 #include "unpack50.cpp"
 #include "unpack50frag.cpp"
 
+// baidu-ps5: the PS5 keeps only ~1.5 GB of a payload resident, so a 4 GB dictionary window is
+// mostly paged out and, once the output passes 4 GB, every overwritten window page is read back
+// from swap first (~30 MB/s instead of ~80). In a non-solid archive the window only ever holds
+// data of the current file, which is also in the output file the caller is writing. So big
+// windows are capped at BDPS5_FAR_WIN (stays resident) and the rare matches reaching further
+// back are read from the output file (FarFd, set by the caller with bdps5_set_far_fd before
+// extracting each file). Filtered blocks are written out filtered, but matches refer to the
+// unfiltered data, so the unfiltered copies of those blocks go to a scratch file (FarRawFd).
+// A wrong byte here would show up as a checksum error of the file.
+#include <fcntl.h>
+#include <unistd.h>
+static const uint64 BDPS5_FAR_WIN=0x40000000;
+static thread_local int bdps5_far_fd=-1;
+extern "C" void bdps5_set_far_fd(int fd) {bdps5_far_fd=fd;}
+
+static bool PreadAll(int Fd,byte *Buf,size_t Size,uint64 Pos)
+{
+  while (Size>0)
+  {
+    ssize_t N=pread(Fd,Buf,Size,(off_t)Pos);
+    if (N<=0)
+      return false;
+    Buf+=N; Size-=N; Pos+=N;
+  }
+  return true;
+}
+
+
+void Unpack::FarCopy(uint Length,size_t Distance)
+{
+  UnpPtr=WrapUp(UnpPtr);
+  uint64 Pos=WrittenFileSize+WrapDown(UnpPtr-WrPtr); // File position of UnpPtr.
+  bool Ok=Distance<=FarWinSize && Distance<=Pos;
+  uint64 Src=Pos-Distance;
+  byte Buf[0x1000];
+  while (Length>0)
+  {
+    uint N=Min(Length,(uint)sizeof(Buf));
+    if (Ok)
+      Ok=FarRead(Buf,N,Src);
+    if (!Ok) // Invalid distance: 0 like CopyString.
+      memset(Buf,0,N);
+    for (uint I=0;I<N;I++)
+    {
+      Window[UnpPtr]=Buf[I];
+      UnpPtr=WrapUp(UnpPtr+1);
+    }
+    Src+=N;
+    Length-=N;
+  }
+}
+
+
+bool Unpack::FarRead(byte *Buf,size_t Size,uint64 Pos)
+{
+  if (!PreadAll(FarFd,Buf,Size,Pos))
+    return false;
+  auto It=std::upper_bound(FarSegs.begin(),FarSegs.end(),Pos,
+    [](uint64 P,const FarSeg &S){return P<S.Pos+S.Size;});
+  for (;It!=FarSegs.end() && It->Pos<Pos+Size;++It)
+  {
+    uint64 B=Max(Pos,It->Pos),E=Min(Pos+Size,It->Pos+It->Size);
+    if (!PreadAll(FarRawFd,Buf+(B-Pos),size_t(E-B),It->RawPos+(B-It->Pos)))
+      return false;
+  }
+  return true;
+}
+
+
+void Unpack::FarSaveRaw(const byte *Data,size_t Size)
+{
+  if (FarRawFd<0)
+  {
+    char Name[]=".unrar-raw-XXXXXX"; // In the working directory.
+    FarRawFd=mkstemp(Name);
+    if (FarRawFd>=0)
+      unlink(Name);
+  }
+  // On failure the block isn't recorded; a far match into it gives a checksum error.
+  if (FarRawFd>=0 && pwrite(FarRawFd,Data,Size,(off_t)FarRawSize)==(ssize_t)Size)
+  {
+    FarSegs.push_back({(uint64)WrittenFileSize,Size,FarRawSize});
+    FarRawSize+=Size;
+  }
+}
+
+
 Unpack::Unpack(ComprDataIO *DataIO)
 :Inp(true),VMCodeInp(true)
 {
@@ -32,6 +119,10 @@ Unpack::Unpack(ComprDataIO *DataIO)
 #endif
   AllocWinSize=0;
   MaxWinSize=0;
+  FarWinSize=0;
+  FarFd=FarRawFd=-1;
+  FarRawSize=0;
+  FarAllowed=false;
   MaxWinMask=0;
 
   // Perform initialization, which should be done only once for all files.
@@ -53,6 +144,8 @@ Unpack::~Unpack()
 #endif
 
   Alloc.delete_l<byte>(Window); // delete Window;
+  if (FarRawFd>=0)
+    close(FarRawFd);
 #ifdef RAR_SMP
   delete UnpThreadPool;
   delete[] ReadBufMT;
@@ -87,7 +180,7 @@ void Unpack::Init(uint64 WinSize,bool Solid)
     WinSize=MinAllocSize;
 
   if (WinSize>Min(0x10000000000ULL,UNPACK_MAX_DICT)) // Window size must not exceed 1 TB.
-    throw std::bad_alloc();
+    ErrHandler.MemoryError(); // baidu-ps5: no throw, see errhnd.hpp
 
   // 32-bit build can't unpack dictionaries exceeding 32-bit even in theory.
   // Also we've not verified if WrapUp and WrapDown work properly in 32-bit
@@ -95,7 +188,23 @@ void Unpack::Init(uint64 WinSize,bool Solid)
   // distances. Since such version is unlikely to allocate >2GB anyway,
   // we prohibit >2GB dictionaries for 32-bit build here.
   if (WinSize>0x80000000 && sizeof(size_t)<=4)
-    throw std::bad_alloc();
+    ErrHandler.MemoryError(); // baidu-ps5: no throw, see errhnd.hpp
+
+  // baidu-ps5: cap big windows of non-solid archives, see FarCopy.
+  if (!Solid)
+  {
+    FarWinSize=0;
+    FarSegs.clear();
+    FarRawSize=0;
+    if (FarRawFd>=0)
+      ftruncate(FarRawFd,0);
+    FarFd=bdps5_far_fd;
+    if (FarAllowed && FarFd>=0 && WinSize>BDPS5_FAR_WIN)
+    {
+      FarWinSize=(size_t)WinSize;
+      WinSize=BDPS5_FAR_WIN;
+    }
+  }
 
   // Solid block shall use the same window size for all files.
   // But if Window isn't initialized when Solid is set, it means that
@@ -120,7 +229,7 @@ void Unpack::Init(uint64 WinSize,bool Solid)
   // or increasing the size of non-solid window. So we could safely reject
   // current window data without copying them to a new window.
   if (Solid && (Window!=NULL || Fragmented && WinSize>FragWindow.GetWinSize()))
-    throw std::bad_alloc();
+    ErrHandler.MemoryError(); // baidu-ps5: no throw, see errhnd.hpp
 
   Alloc.delete_l<byte>(Window); // delete Window;
   Window=nullptr;
@@ -136,7 +245,7 @@ void Unpack::Init(uint64 WinSize,bool Solid)
 
   if (Window==nullptr)
     if (WinSize<0x1000000 || sizeof(size_t)>4)
-      throw std::bad_alloc(); // Exclude RAR4, small dictionaries and 64-bit.
+      ErrHandler.MemoryError(); // baidu-ps5: no throw, see errhnd.hpp // Exclude RAR4, small dictionaries and 64-bit.
     else
     {
       if (WinSize>FragWindow.GetWinSize())

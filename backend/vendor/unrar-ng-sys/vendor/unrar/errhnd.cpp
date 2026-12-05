@@ -19,6 +19,13 @@ void ErrorHandler::Clean()
 }
 
 
+#ifdef RARDLL
+static thread_local Bdps5Jump *Bdps5CurJump=nullptr;
+Bdps5Jump::Bdps5Jump() {Prev=Bdps5CurJump;Bdps5CurJump=this;}
+Bdps5Jump::~Bdps5Jump() {Bdps5CurJump=Prev;}
+#endif
+
+
 void ErrorHandler::MemoryError()
 {
   MemoryErrorMsg();
@@ -343,6 +350,13 @@ void ErrorHandler::Throw(RAR_EXIT Code)
       mprintf(L"\n%s\n",St(MProgAborted));
 #endif
   SetErrorCode(Code);
+#ifdef RARDLL
+  if (Bdps5CurJump!=nullptr)
+  {
+    Bdps5CurJump->Code=Code;
+    longjmp(Bdps5CurJump->Buf,1);
+  }
+#endif
   throw Code;
 }
 

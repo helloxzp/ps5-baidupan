@@ -49,10 +49,40 @@ struct PkgInfo {
 #[repr(C)]
 struct PlayGoInfo([u8; 30 * 8 + 64 * 3 + 64 * 0x30 + 6480]);
 
+#[repr(C)]
+struct InstallError {
+    code: i32,
+    version: i32,
+    description: [u8; 512],
+    kind: [u8; 9],
+}
+
+/// sceAppInstUtilGetInstallStatus 的结果；末尾多留余量。
+#[repr(C)]
+struct InstallStatus {
+    status: [u8; 16],
+    src_type: [u8; 8],
+    remain_time: u32,
+    downloaded: u64,
+    initial_chunk: u64,
+    total: u64,
+    promote_progress: u32,
+    error: InstallError,
+    local_copy_percent: i32,
+    copy_only: bool,
+    reserved: [u8; 256 + 256],
+}
+
 #[link(name = "SceAppInstUtil")]
 extern "C" {
     fn sceAppInstUtilInitialize() -> i32;
     fn sceAppInstUtilInstallByPackage(meta: *mut MetaInfo, pkg: *mut PkgInfo, playgo: *mut PlayGoInfo) -> i32;
+    fn sceAppInstUtilGetInstallStatus(content_id: *const c_char, status: *mut InstallStatus) -> i32;
+}
+
+fn c_str(b: &[u8]) -> String {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
 // SDK 的 crt1.o 提供（ps5/kernel.h）
@@ -109,7 +139,8 @@ fn ready() -> Result<(), String> {
         .clone()
 }
 
-fn install(uri: &str, name: &str) -> Result<(), u32> {
+/// 成功时返回安装服务回报的 content ID（PS5 包有时不回报，为空）
+fn install(uri: &str, name: &str) -> Result<String, u32> {
     // Sony 可能在返回后还读这些字符串：故意泄漏（每次安装几十字节）
     let leak = |s: &str| CString::new(s).unwrap_or_default().into_raw() as *const c_char;
     let empty = leak("");
@@ -126,9 +157,104 @@ fn install(uri: &str, name: &str) -> Result<(), u32> {
     let mut pkg: PkgInfo = unsafe { std::mem::zeroed() };
     let mut playgo = Box::new(PlayGoInfo([0; std::mem::size_of::<PlayGoInfo>()]));
     match unsafe { sceAppInstUtilInstallByPackage(&mut meta, &mut pkg, &mut *playgo) } {
-        0 => Ok(()),
+        0 => Ok(c_str(&pkg.content_id)),
         rc => Err(rc as u32),
     }
+}
+
+// ---------------- 安装进度 ----------------
+
+struct Install {
+    id: String,
+    name: String,
+    content_id: String,
+    status: &'static str, // running / done / failed / untracked
+    stage: String,
+    done_bytes: u64,
+    total_bytes: u64,
+    error: Option<String>,
+    unreadable: u32,
+}
+
+// ponytail: 进程内列表，重启即清空；只留最近 20 个。
+static INSTALLS: LazyLock<Mutex<Vec<Install>>> = LazyLock::new(Default::default);
+
+#[derive(serde::Serialize)]
+pub struct InstallView {
+    id: String,
+    name: String,
+    /// running / done / failed / untracked（系统没回报 content ID，进度只能在主机上看）
+    status: &'static str,
+    /// 系统的安装阶段（如 downloading / installing / playable）
+    stage: String,
+    done_bytes: u64,
+    total_bytes: u64,
+    error: Option<String>,
+}
+
+/// 查一次系统的安装状态，更新 job。
+fn poll(job: &mut Install) {
+    let id = CString::new(job.content_id.as_str()).unwrap_or_default();
+    let mut st: InstallStatus = unsafe { std::mem::zeroed() };
+    let rc = unsafe { sceAppInstUtilGetInstallStatus(id.as_ptr(), &mut st) };
+    if rc != 0 {
+        // 装完后会离开安装队列、查不到了：字节已经齐了就算完成
+        job.unreadable += 1;
+        if job.unreadable >= 10 {
+            if job.total_bytes > 0 && job.done_bytes >= job.total_bytes {
+                job.status = "done";
+            } else {
+                job.status = "failed";
+                job.error = Some(format!("查不到安装状态 0x{:08X}，请看主机的通知", rc as u32));
+            }
+        }
+        return;
+    }
+    job.unreadable = 0;
+    job.stage = c_str(&st.status);
+    job.done_bytes = st.downloaded;
+    job.total_bytes = st.total;
+    if st.error.code != 0 {
+        let code = st.error.code as u32;
+        let desc = c_str(&st.error.description);
+        job.status = "failed";
+        job.error = Some(match (hint(code), desc.is_empty()) {
+            ("", true) => format!("安装失败 0x{code:08X}"),
+            ("", false) => format!("安装失败 0x{code:08X}：{desc}"),
+            (h, _) => format!("安装失败 0x{code:08X}：{h}"),
+        });
+    } else if job.stage == "playable" || job.stage == "completed" {
+        job.status = "done";
+    } else if job.stage == "error" {
+        job.status = "failed";
+        job.error = Some("安装失败，请看主机的通知".to_string());
+    }
+}
+
+/// `GET /api/v1/pkg/jobs`：安装任务和进度（进行中的每次请求查一次系统）。
+pub async fn list_installs() -> Json<ApiResponse<Vec<InstallView>>> {
+    let views = tokio::task::spawn_blocking(|| {
+        let mut jobs = INSTALLS.lock().unwrap();
+        jobs.iter_mut()
+            .map(|j| {
+                if j.status == "running" {
+                    poll(j);
+                }
+                InstallView {
+                    id: j.id.clone(),
+                    name: j.name.clone(),
+                    status: j.status,
+                    stage: j.stage.clone(),
+                    done_bytes: j.done_bytes,
+                    total_bytes: j.total_bytes,
+                    error: j.error.clone(),
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    Json(ApiResponse::success(views))
 }
 
 fn hint(code: u32) -> &'static str {
@@ -160,7 +286,8 @@ pub async fn serve_pkg(Path(file): Path<String>, req: Request) -> Response {
     let range = req.headers().get(axum::http::header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("-");
     tracing::info!("系统读取 pkg: {} range={} found={}", file, range, path.is_some());
     match path {
-        Some(p) => match tower_http::services::ServeFile::new(p).try_call(req).await {
+        // 默认每次读 64 KB：PS5 上小块读写很贵，改成 1 MB 一块
+        Some(p) => match tower_http::services::ServeFile::new(p).with_buf_chunk_size(1 << 20).try_call(req).await {
             Ok(r) => r.map(Body::new),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         },
@@ -187,18 +314,32 @@ pub async fn install_pkg(
         _ => return Json(ApiResponse::error(400, "文件不存在或不在下载目录内".to_string())),
     };
     let mut magic = [0u8; 4];
-    let is_pkg = std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"\x7FCNT";
-    if !is_pkg {
+    let _ = std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut magic));
+    // PS4 包是 CNT 容器（\x7FCNT），PS5 包是包着 CNT 的 FIH 外壳（\x7FFIH），同 ps5upload 两种都收。
+    // 都不写 content ID，安装服务自己从包里读。
+    if &magic != b"\x7FCNT" && &magic != b"\x7FFIH" {
         return Json(ApiResponse::error(400, "不是 PS 安装包（pkg）".to_string()));
     }
 
     let token = uuid::Uuid::new_v4().simple().to_string();
+    // 先交本地路径（安装服务通过 /user 看 /data，系统直接读盘，payload 不用一直开着；BFpilot、
+    // ps5upload 的先拷后装都这样）。被拒再走回环 http（同 ps5upload 的流式安装）。
+    let local = path.to_str().filter(|p| p.starts_with("/data/")).map(|p| format!("/user{p}"));
     SERVED.lock().unwrap().insert(token.clone(), path.clone());
-    let uri = format!("http://127.0.0.1:{port}/pkg-serve/{token}.pkg");
+    let http = format!("http://127.0.0.1:{port}/pkg-serve/{token}.pkg");
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    tracing::info!("安装 pkg: {} via {}", path.display(), uri);
+    tracing::info!("安装 pkg: {} via {:?} / {}", path.display(), local, http);
 
-    let call = tokio::task::spawn_blocking(move || ready().map_err(Err).and_then(|()| install(&uri, &name).map_err(Ok)));
+    let call = tokio::task::spawn_blocking(move || {
+        ready().map_err(Err)?;
+        if let Some(uri) = local {
+            match install(&uri, &name) {
+                Ok(id) => return Ok(id),
+                Err(code) => tracing::warn!("本地路径安装被拒 0x{code:08X}，改用 http"),
+            }
+        }
+        install(&http, &name).map_err(Ok)
+    });
     // 系统接口偶尔卡住不返回：60 秒还没结果就先告诉用户（线程只能留着）
     let result = match tokio::time::timeout(Duration::from_secs(60), call).await {
         Ok(Ok(r)) => r,
@@ -206,8 +347,21 @@ pub async fn install_pkg(
         Err(_) => Err(Err("系统安装服务 60 秒没有响应，请看主机的通知；必要时重启主机".to_string())),
     };
     match result {
-        Ok(()) => {
-            tracing::info!("pkg 已交给系统安装: {}", path.display());
+        Ok(content_id) => {
+            tracing::info!("pkg 已交给系统安装: {} ({})", path.display(), content_id);
+            let mut jobs = INSTALLS.lock().unwrap();
+            jobs.insert(0, Install {
+                id: token.clone(),
+                name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                status: if content_id.is_empty() { "untracked" } else { "running" },
+                content_id,
+                stage: String::new(),
+                done_bytes: 0,
+                total_bytes: 0,
+                error: None,
+                unreadable: 0,
+            });
+            jobs.truncate(20);
             Json(ApiResponse::success("已开始安装，进度在主机的通知和下载队列里".to_string()))
         }
         Err(e) => {

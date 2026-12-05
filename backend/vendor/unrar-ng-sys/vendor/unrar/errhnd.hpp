@@ -73,4 +73,22 @@ class ErrorHandler
 };
 
 
+#ifdef RARDLL
+// baidu-ps5: on the PS5 a C++ throw never reaches its catch: __cxa_throw comes from the system's
+// C++ runtime, whose unwinder can't see the payload's unwind tables (the ELF loader maps the
+// payload by hand), so the process dies or hangs. Every DLL entry point in dll.cpp sets a
+// Bdps5Jump with setjmp, and ErrorHandler::Throw longjmps back to it with the exit code, where
+// it's returned like the catch(RAR_EXIT) handler would. Destructors of the frames in between
+// don't run (a few small leaks per fatal error).
+#include <setjmp.h>
+struct Bdps5Jump
+{
+  jmp_buf Buf;
+  RAR_EXIT Code;
+  Bdps5Jump *Prev;
+  Bdps5Jump();
+  ~Bdps5Jump();
+};
+#endif
+
 #endif

@@ -168,13 +168,6 @@ fn missing_rar_volumes(first: &Path) -> Vec<String> {
         .collect()
 }
 
-/// 全部分卷，按顺序（不是 partN 命名的就只有它自己）。
-fn rar_volumes(first: &Path) -> Vec<PathBuf> {
-    let Some((stem, width, have)) = rar_parts(first) else { return vec![first.to_path_buf()] };
-    let dir = first.parent().unwrap_or(Path::new("."));
-    have.iter().map(|k| dir.join(format!("{stem}.part{k:0width$}.rar"))).collect()
-}
-
 /// `X.part01.rar` → ("X", 编号位数, 同目录下已有的分卷编号)。
 fn rar_parts(first: &Path) -> Option<(String, usize, std::collections::BTreeSet<u32>)> {
     let name = first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -196,34 +189,6 @@ fn rar_parts(first: &Path) -> Option<(String, usize, std::collections::BTreeSet<
     Some((name[..prefix.len()].to_string(), num.len(), have))
 }
 
-/// 预读：UnRAR 读压缩包是一小块一小块同步读的，没进缓存的分卷只有 ~30 MB/s；
-/// 这里用 4 MB 大块按顺序把后面的数据先读一遍进系统缓存，最多领先解压位置 1 GB。
-/// 解压位置按「已解出字节 × 压缩包总大小 / 解压后总大小」估算。
-fn prefetch(volumes: &[PathBuf], packed: u64, unpacked: u64, p: &Progress, stop: &AtomicBool) {
-    use std::io::Read;
-    const AHEAD: u64 = 1 << 30;
-    let position = || if unpacked == 0 { 0 } else { (p.bytes() as u128 * packed as u128 / unpacked as u128) as u64 };
-    let mut buf = vec![0u8; 4 << 20];
-    let mut offset = 0u64;
-    for v in volumes {
-        let Ok(mut f) = fs::File::open(v) else { continue };
-        loop {
-            while offset > position() + AHEAD {
-                if stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            match f.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => offset += n as u64,
-            }
-        }
-    }
-}
 
 /// 压缩包旁边的同名文件夹：去掉 .zip / .7z(.001) / (.part1).rar，已存在则加 " (2)"…
 fn unique_dest(archive: &Path) -> PathBuf {
@@ -488,15 +453,56 @@ fn extract_rar(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
     p.total.store(total, Ordering::Relaxed);
     check_space(dest, total)?;
     let dest_real = dest.canonicalize()?;
-    let volumes = rar_volumes(path);
-    let packed = volumes.iter().filter_map(|v| fs::metadata(v).ok()).map(|m| m.len()).sum();
-    let stop = AtomicBool::new(false);
+    unpack_rar(open().open_for_processing().map_err(rar_err), &dest_real, p, &rar_err)
+}
+
+/// 调 `run(sink)`，sink 收到的数据由另一个线程写进 `file`。返回 run 的结果和写盘结果；
+/// 写盘出错后 sink 返回 false 叫停解压。
+fn write_behind<R>(file: fs::File, run: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool) -> R) -> (R, std::io::Result<()>) {
+    const BUF: usize = 4 << 20;
+    let failed = AtomicBool::new(false);
     std::thread::scope(|s| {
-        s.spawn(|| prefetch(&volumes, packed, total, p, &stop));
-        let result = unpack_rar(open().open_for_processing().map_err(rar_err), &dest_real, p, &rar_err);
-        stop.store(true, Ordering::Relaxed);
-        result
+        let (full_tx, full_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        free_tx.send(Vec::with_capacity(BUF)).unwrap();
+        let failed = &failed;
+        let writer = s.spawn(move || {
+            use std::io::Write;
+            let (mut file, mut res) = (file, Ok(()));
+            for mut b in full_rx {
+                if res.is_ok() {
+                    res = file.write_all(&b);
+                    failed.store(res.is_err(), Ordering::Relaxed);
+                }
+                b.clear();
+                let _ = free_tx.send(b);
+            }
+            res
+        });
+        let mut buf = Vec::with_capacity(BUF);
+        let result = run(&mut |mut data: &[u8]| {
+            while !data.is_empty() && !failed.load(Ordering::Relaxed) {
+                let n = (BUF - buf.len()).min(data.len());
+                buf.extend_from_slice(&data[..n]);
+                data = &data[n..];
+                if buf.len() == BUF {
+                    let empty = free_rx.recv().unwrap(); // 等写盘线程写完上一块
+                    full_tx.send(std::mem::replace(&mut buf, empty)).unwrap();
+                }
+            }
+            !failed.load(Ordering::Relaxed)
+        });
+        if !buf.is_empty() {
+            full_tx.send(buf).unwrap();
+        }
+        drop(full_tx);
+        (result, writer.join().unwrap())
     })
+}
+
+extern "C" {
+    /// UnRAR 回看超过 1 GB 时从这个文件读（vendor/unrar-ng-sys/vendor/unrar/unpack.cpp 的 FarCopy）
+    fn bdps5_set_far_fd(fd: std::ffi::c_int);
 }
 
 fn unpack_rar(
@@ -520,31 +526,19 @@ fn unpack_rar(
         }
         prepare_parent(&dest_real, &out)?;
         *p.current.lock().unwrap() = Some(out.clone());
-        // UnRAR 只解压，数据由这里攒满 4 MB 再写：PS5 上每次 write 很贵，UnRAR 自己写是一小块一小块
-        // （ps5upload #826 实测小块写只有 ~10 MB/s）。
-        let mut file = std::io::BufWriter::with_capacity(4 << 20, fs::File::create(&out)?);
-        let mut write_err = None;
-        let next = header.process_to(
-            |data| {
-                use std::io::Write;
-                match file.write_all(data) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        write_err = Some(e);
-                        false
-                    }
-                }
-            },
-            &p.cancel,
-        );
-        let flushed = std::io::Write::flush(&mut file);
+        // UnRAR 只解压。数据攒满 4 MB 交给写盘线程（PS5 上每次 write 很贵，ps5upload #826 实测小块写
+        // 只有 ~10 MB/s）；两块缓冲轮换，一块在写盘时 UnRAR 接着解到另一块，解压和写盘同时进行。
+        let file = fs::File::create(&out)?;
+        // PS5 只让 payload 常驻 ~1.5 GB，4 GB 的字典窗口会被换出、越过 4 GB 后慢到 ~30 MB/s。
+        // 非固实包 UnRAR 把窗口限到 1 GB，更远的回看从已经写出的文件里读（落后 ≤ 12 MB，远小于 1 GB）。
+        let reader = fs::File::open(&out)?;
+        unsafe { bdps5_set_far_fd(std::os::fd::AsRawFd::as_raw_fd(&reader)) };
+        let (next, written) = write_behind(file, |sink| header.process_to(sink, &p.cancel));
+        unsafe { bdps5_set_far_fd(-1) };
         *p.current.lock().unwrap() = None;
         p.check_cancel()?; // 取消时 UnRAR 中途停下并报错，按取消处理
-        if let Some(e) = write_err {
-            return Err(e.into());
-        }
+        written?; // 写盘出错（如磁盘满）时 UnRAR 也被叫停了，报写盘的错
         archive = next.map_err(rar_err)?;
-        flushed?;
         p.add(size);
     }
     Ok(())
@@ -552,6 +546,27 @@ fn unpack_rar(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unrar_fatal_errors_return_instead_of_throwing() {
+        extern "C" {
+            fn bdps5_jump_test() -> std::ffi::c_int; // dll.cpp: ErrHandler.Exit(RARX_CRC) under a Bdps5Jump
+        }
+        assert_eq!(unsafe { bdps5_jump_test() }, 3);
+    }
+
+    #[test]
+    fn write_behind_keeps_order() {
+        let dir = std::env::temp_dir().join(format!("wb-test-{}", std::process::id()));
+        let data: Vec<u8> = (0..10_500_000u32).map(|i| (i * 7 + i / 4093) as u8).collect();
+        let (n, res) = write_behind(fs::File::create(&dir).unwrap(), |sink| {
+            data.chunks(77_777).map(|c| sink(c)).filter(|ok| *ok).count()
+        });
+        res.unwrap();
+        assert_eq!(n, data.len().div_ceil(77_777));
+        assert!(fs::read(&dir).unwrap() == data);
+        fs::remove_file(&dir).unwrap();
+    }
+
     #[test]
     fn reports_missing_rar_volumes() {
         let dir = std::env::temp_dir().join(format!("rarvol-{}", std::process::id()));
@@ -563,9 +578,6 @@ mod tests {
         let got = missing_rar_volumes(&dir.join("A B.part01.rar"));
         assert_eq!(got, vec!["A B.part03.rar", "A B.part05.rar"]);
         assert!(missing_rar_volumes(&dir.join("x.rar")).is_empty());
-        let vols = rar_volumes(&dir.join("A B.part01.rar"));
-        assert_eq!(vols.iter().map(|v| v.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(),
-                   ["A B.part01.rar", "A B.part02.rar", "A B.part04.rar", "A B.part06.rar"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

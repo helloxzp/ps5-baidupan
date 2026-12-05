@@ -114,6 +114,23 @@ export function isPkgName(name: string): boolean {
     return name.toLowerCase().endsWith('.pkg')
 }
 
+export interface PkgInstallJob {
+    id: string
+    name: string
+    /** untracked：系统没回报 content ID，进度只能在主机上看 */
+    status: 'running' | 'done' | 'failed' | 'untracked'
+    /** 系统的安装阶段，如 downloading / installing */
+    stage: string
+    done_bytes: number
+    total_bytes: number
+    error?: string | null
+}
+
+export async function listPkgJobs(): Promise<PkgInstallJob[]> {
+    const response = await apiClient.get<ApiResponse<PkgInstallJob[]>>('/pkg/jobs')
+    return response.data.data || []
+}
+
 /** 成功表示系统已接受，安装在主机后台进行 */
 export async function installPkg(path: string): Promise<string> {
     const response = await apiClient.post<ApiResponse<string>>('/pkg/install', { path }, { timeout: 90000 })

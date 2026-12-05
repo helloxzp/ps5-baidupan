@@ -107,6 +107,7 @@
               :stroke-width="6"
               class="upload-progress"
           />
+          <span v-if="!u.done && !u.error" class="task-speed">{{ speedText(`up${u.id}`, u.loaded, u.size) }}</span>
           <span v-if="u.error" class="upload-error">{{ u.error }}</span>
         </div>
       </div>
@@ -121,7 +122,7 @@
               :stroke-width="6"
               class="upload-progress"
           />
-          <span v-if="j.status === 'running'" class="task-speed">{{ speedText(j.id) }}</span>
+          <span v-if="j.status === 'running'" class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
           <el-button v-if="j.status === 'running'" size="small" text type="danger" @click="cancelFileJob(j.id)">取消</el-button>
           <span v-if="j.error" class="upload-error">{{ j.error }}</span>
         </div>
@@ -136,8 +137,24 @@
               :stroke-width="6"
               class="upload-progress"
           />
-          <span class="task-speed">{{ speedText(j.id) }}</span>
+          <span class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
           <el-button size="small" text type="danger" @click="handleExtract({ path: j.archive, name: baseName(j.archive) } as FileEntry)">取消</el-button>
+        </div>
+      </div>
+
+      <!-- 安装进度（主机后台安装，这里只显示） -->
+      <div v-if="installJobs.length > 0" class="upload-list">
+        <div v-for="j in installJobs" :key="j.id" class="upload-item">
+          <span class="upload-name" :title="j.name">安装 {{ j.name }}</span>
+          <el-progress
+              :percentage="j.status === 'done' ? 100 : j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
+              :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
+              :stroke-width="6"
+              class="upload-progress"
+          />
+          <span v-if="j.status === 'running'" class="task-speed">{{ [stageText(j.stage), speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
+          <span v-else-if="j.status === 'untracked'" class="task-speed">已交给主机，进度看主机通知</span>
+          <span v-if="j.error" class="upload-error">{{ j.error }}</span>
         </div>
       </div>
       </div>
@@ -420,11 +437,12 @@ import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, uploadLocalFile, downloadLocalFile, renameLocalFile, localFileUrl, startExtract, listArchiveJobs, cancelArchiveJob,
+  listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, listPkgJobs, uploadLocalFile, downloadLocalFile, renameLocalFile, localFileUrl, startExtract, listArchiveJobs, cancelArchiveJob,
   setScopeAll, mkdirLocal, statLocal, chmodLocal, startHash, startPaste, listFileJobs, cancelFileJob,
-  type ArchiveJob, type FileEntry, type SortField, type SortOrder, type StatInfo, type FileJob,
+  type ArchiveJob, type FileEntry, type SortField, type SortOrder, type StatInfo, type FileJob, type PkgInstallJob,
 } from '@/api/localFiles'
 import { formatFileSize, formatTime } from '@/api/filesystem'
+import { formatETA } from '@/utils/backupStatus'
 import { useIsMobile } from '@/utils/responsive'
 
 const isMobile = useIsMobile()
@@ -705,17 +723,52 @@ function extractLabel(row: FileEntry): string {
   return extracting[row.path] ? '解压中' : '解压'
 }
 
-function speedText(id: string): string {
+/** 速度 · 剩余时间 */
+function speedText(id: string, done: number, total: number): string {
   const v = speeds[id]?.speed ?? 0
-  return v > 0 ? `${formatFileSize(v)}/s` : ''
+  if (v <= 0) return ''
+  return total > done ? `${formatFileSize(v)}/s · 剩余 ${formatETA(total - done, v)}` : `${formatFileSize(v)}/s`
 }
 
 const extractJobs = computed(() => Object.values(extracting))
-const taskCount = computed(() => uploads.value.length + pasteJobs.value.length + extractJobs.value.length)
+const taskCount = computed(() => uploads.value.length + pasteJobs.value.length + extractJobs.value.length + installJobs.value.length)
 const runningCount = computed(() =>
   uploads.value.filter(u => !u.done && !u.error).length +
   pasteJobs.value.filter(j => j.status === 'running').length +
-  extractJobs.value.length)
+  extractJobs.value.length +
+  installJobs.value.filter(j => j.status === 'running').length)
+
+// pkg 安装进度：有进行中的就每 2 秒问一次（后端每次查系统的安装状态）
+const installJobs = ref<PkgInstallJob[]>([])
+let installTimer: ReturnType<typeof setInterval> | undefined
+
+async function pollInstalls() {
+  try {
+    installJobs.value = await listPkgJobs()
+  } catch {
+    installJobs.value = [] // 非 PS5 版没有这个接口
+  }
+  for (const j of installJobs.value) {
+    if (j.status === 'running') sampleSpeed(j)
+    else delete speeds[j.id]
+  }
+  if (!installJobs.value.some(j => j.status === 'running')) {
+    clearInterval(installTimer)
+    installTimer = undefined
+  }
+}
+
+function watchInstalls() {
+  pollInstalls()
+  installTimer ??= setInterval(pollInstalls, 2000)
+}
+
+function stageText(stage: string): string {
+  return ({
+    transferring: '传输中', downloading: '下载中', installing: '安装中', copying: '复制中',
+    queued: '排队中', preparing: '准备中', paused: '已暂停', playable: '可以游玩', completed: '已完成',
+  } as Record<string, string>)[stage] ?? stage
+}
 const tasksCollapsed = ref(localStorage.getItem('localFiles.tasksCollapsed') === '1')
 function toggleTasks() {
   tasksCollapsed.value = !tasksCollapsed.value
@@ -823,7 +876,7 @@ function enqueueUploads(files: File[]) {
     uploads.value.push(item)
     uploadChain = uploadChain.then(async () => {
       try {
-        await uploadLocalFile(dir, file, loaded => { item.loaded = loaded })
+        await uploadLocalFile(dir, file, loaded => { item.loaded = loaded; sampleSpeed({ id: `up${item.id}`, done_bytes: loaded }) })
         item.loaded = item.size
         item.done = true
         if (dir === currentPath.value) refreshFileList()
@@ -943,6 +996,7 @@ async function handleInstall(row: FileEntry) {
   installing.value = row.path
   try {
     ElMessage.success(await installPkg(row.path))
+    watchInstalls()
   } catch (error: any) {
     ElMessage.error({ message: error.message || '安装失败', duration: 8000 })
   } finally {
@@ -1153,11 +1207,13 @@ async function saveMode() {
 onMounted(() => {
   openSavedPath(true)
   resumeRunningJobs()
+  watchInstalls()
 })
 
 onUnmounted(() => {
   clearInterval(pollTimer)
   clearInterval(opTimer)
+  clearInterval(installTimer)
 })
 </script>
 

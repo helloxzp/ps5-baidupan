@@ -274,7 +274,9 @@ fn archive_routes() -> Router<baidu_netdisk_rust::server::AppState> {
 /// PS5 版：安装 pkg 到本机
 #[cfg(feature = "ps5")]
 fn pkg_routes() -> Router<baidu_netdisk_rust::server::AppState> {
-    Router::new().route("/pkg/install", post(handlers::pkg::install_pkg))
+    Router::new()
+        .route("/pkg/install", post(handlers::pkg::install_pkg))
+        .route("/pkg/jobs", get(handlers::pkg::list_installs))
 }
 #[cfg(not(feature = "ps5"))]
 fn pkg_routes() -> Router<baidu_netdisk_rust::server::AppState> {
