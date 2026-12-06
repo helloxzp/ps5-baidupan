@@ -212,7 +212,8 @@ export async function getRoots(): Promise<RootsResponse> {
  * 格式化文件大小
  */
 export function formatFileSize(bytes: number | null): string {
-  if (bytes === null || bytes === 0) return '-'
+  if (bytes === null) return '-'
+  if (bytes === 0) return '0 B' // 空文件显示 0 B，不是「-」
 
   const k = 1024
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB']

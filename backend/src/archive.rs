@@ -153,11 +153,9 @@ pub fn extract(archive: &Path, into: Option<(&Path, &str)>, password: Option<&st
 
 /// 删掉解了一半的文件夹（后台删，取消不用等）
 fn discard(dest: &Path) {
-    if crate::server::handlers::local_files::delete_in_background(dest).is_err() {
+    if crate::filesystem::delete::delete(dest).is_err() {
         let dest = dest.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = fs::remove_dir_all(dest);
-        });
+        std::thread::spawn(move || crate::filesystem::delete::purge(&dest));
     }
 }
 

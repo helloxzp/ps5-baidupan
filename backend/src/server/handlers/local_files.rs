@@ -65,53 +65,12 @@ pub async fn list_local_files(
     let listed = std::path::PathBuf::from(&req.path);
     match service.list_directory(&req) {
         Ok(response) => {
-            tokio::task::spawn_blocking(move || resume_leftover_deletes(&listed));
+            tokio::task::spawn_blocking(move || crate::filesystem::delete::resume_leftovers(&listed));
             Ok(Json(ApiResponse::success(response)))
         }
         Err(e) => {
             error!("列出本地文件失败: {}", e);
             Ok(Json(ApiResponse::error(500, format!("列出本地文件失败: {}", e))))
-        }
-    }
-}
-
-/// 删文件夹：先改成隐藏名 `.__deleting-<纳秒>-<原名>`（原位置立刻空出来，列表里也看不见），再在后台删。
-/// PS5 上删一个文件要几毫秒，几万个文件的文件夹要删好几分钟，不能让请求一直等着。改名失败就返回错误，什么都不删。
-pub fn delete_in_background(dir: &std::path::Path) -> std::io::Result<()> {
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let trash_name = std::ffi::OsString::from(format!("{}{nanos}-{name}", crate::filesystem::DELETING_PREFIX));
-    let trash = dir.with_file_name(&trash_name);
-    crate::filesystem::DELETING.lock().unwrap().insert(trash_name.clone());
-    if let Err(e) = std::fs::rename(dir, &trash) {
-        crate::filesystem::DELETING.lock().unwrap().remove(&trash_name);
-        return Err(e);
-    }
-    spawn_remove(trash, trash_name);
-    Ok(())
-}
-
-fn spawn_remove(trash: std::path::PathBuf, trash_name: std::ffi::OsString) {
-    std::thread::spawn(move || {
-        let r = if trash.is_dir() { std::fs::remove_dir_all(&trash) } else { std::fs::remove_file(&trash) };
-        if let Err(e) = r {
-            error!("后台删除失败 {}: {}", trash.display(), e);
-        }
-        crate::filesystem::DELETING.lock().unwrap().remove(&trash_name);
-    });
-}
-
-/// 接着删 `dir` 里删到一半的残骸（payload 中途退出留下的 `.__deleting-…`）
-fn resume_leftover_deletes(dir: &std::path::Path) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
-        let name = entry.file_name();
-        if !name.to_string_lossy().starts_with(crate::filesystem::DELETING_PREFIX) {
-            continue;
-        }
-        if crate::filesystem::DELETING.lock().unwrap().insert(name.clone()) {
-            tracing::info!("接着删除上次没删完的 {}", entry.path().display());
-            spawn_remove(entry.path(), name);
         }
     }
 }
@@ -148,12 +107,8 @@ pub async fn delete_local_files(
             continue;
         };
 
-        // 符号链接只删链接本身；文件夹在后台删
-        let result = if canonical.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            delete_in_background(&canonical)
-        } else {
-            std::fs::remove_file(&canonical)
-        };
+        // 先改名藏起来、后台再删（符号链接只删链接本身）
+        let result = crate::filesystem::delete::delete(&canonical);
 
         match result {
             Ok(()) => deleted_count += 1,
@@ -343,23 +298,23 @@ pub async fn upload_local_file(
     .await;
 
     match result {
-        Ok(n) if !target.exists() => match tokio::fs::rename(&temp, &target).await {
+        Ok(n) => match crate::filesystem::ops::rename_path(&temp, &target) {
             Ok(()) => {
                 info!("上传完成: {} ({} 字节)", target.display(), n);
                 Json(ApiResponse::success(target.display().to_string()))
             }
             Err(e) => {
-                let _ = tokio::fs::remove_file(&temp).await;
-                Json(ApiResponse::error(500, format!("保存失败: {e}")))
+                let _ = crate::filesystem::delete::delete_file(&temp);
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    Json(ApiResponse::error(409, format!("已存在同名文件: {name}")))
+                } else {
+                    Json(ApiResponse::error(500, format!("保存失败: {e}")))
+                }
             }
         },
-        Ok(_) => {
-            let _ = tokio::fs::remove_file(&temp).await;
-            Json(ApiResponse::error(409, format!("已存在同名文件: {name}")))
-        }
         Err(e) => {
             error!("上传失败 {}: {}", target.display(), e);
-            let _ = tokio::fs::remove_file(&temp).await;
+            let _ = crate::filesystem::delete::delete_file(&temp);
             Json(ApiResponse::error(500, format!("上传失败: {e}")))
         }
     }
@@ -391,12 +346,11 @@ pub async fn rename_local_file(
     if !plain_name(name) {
         return Json(ApiResponse::error(400, format!("文件名不合法: {name}")));
     }
-    let target = path.with_file_name(name);
-    if target.symlink_metadata().is_ok() {
-        return Json(ApiResponse::error(409, format!("已存在同名文件: {name}")));
-    }
-    match std::fs::rename(&path, &target) {
-        Ok(()) => {
+    match crate::filesystem::ops::rename(&path, name) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Json(ApiResponse::error(409, format!("已存在同名文件: {name}")))
+        }
+        Ok(target) => {
             info!("重命名: {} -> {}", path.display(), target.display());
             Json(ApiResponse::success(target.display().to_string()))
         }
@@ -431,25 +385,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod delete_tests {
-    #[test]
-    fn delete_in_background_frees_name_then_removes() {
-        let base = std::env::temp_dir().join(format!("bgdel-{}", std::process::id()));
-        let dir = base.join("victim");
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        for i in 0..50 {
-            std::fs::write(dir.join("sub").join(i.to_string()), b"x").unwrap();
-        }
-        super::delete_in_background(&dir).unwrap();
-        assert!(!dir.exists(), "原位置应立刻空出来");
-        for _ in 0..100 {
-            if std::fs::read_dir(&base).unwrap().next().is_none() {
-                std::fs::remove_dir(&base).unwrap();
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        panic!("后台没删完");
-    }
-}

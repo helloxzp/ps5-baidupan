@@ -3,11 +3,11 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+
 
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::Json;
@@ -40,12 +40,9 @@ pub async fn mkdir(State(state): State<AppState>, Query(scope): Query<Scope>, Js
     if !plain_name(name) {
         return err(400, format!("名称不合法: {name}"));
     }
-    let target = dir.join(name);
-    if target.symlink_metadata().is_ok() {
-        return err(409, format!("已存在同名文件: {name}"));
-    }
-    match fs::create_dir(&target) {
-        Ok(()) => Json(ApiResponse::success(target.display().to_string())),
+    match crate::filesystem::ops::mkdir(&dir, name) {
+        Ok(target) => Json(ApiResponse::success(target.display().to_string())),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => err(409, format!("已存在同名文件: {name}")),
         Err(e) => err(500, format!("新建文件夹失败: {e}")),
     }
 }
@@ -57,72 +54,15 @@ pub struct PathQuery {
     path: String,
 }
 
-#[derive(Serialize)]
-pub struct StatInfo {
-    path: String,
-    name: String,
-    /// file / directory / symlink / other
-    kind: &'static str,
-    link_target: Option<String>,
-    size: u64,
-    /// 权限位（八进制里的 0o777 部分）
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    modified: i64,
-    accessed: i64,
-    changed: i64,
-    /// 文件夹：里面的文件数 / 子文件夹数 / 总大小（size）；统计超过 3 秒就停，partial = true
-    files: u64,
-    dirs: u64,
-    partial: bool,
-}
-
-pub async fn stat(State(state): State<AppState>, Query(scope): Query<Scope>, Query(q): Query<PathQuery>) -> Json<ApiResponse<StatInfo>> {
+pub async fn stat(
+    State(state): State<AppState>,
+    Query(scope): Query<Scope>,
+    Query(q): Query<PathQuery>,
+) -> Json<ApiResponse<crate::filesystem::ops::StatInfo>> {
     let Some(path) = resolve(&state, &q.path, scope.all).await else {
         return err(404, "文件不存在或不在下载目录内");
     };
-    let result = tokio::task::spawn_blocking(move || -> io::Result<StatInfo> {
-        let lm = path.symlink_metadata()?;
-        let is_link = lm.file_type().is_symlink();
-        // 链接显示它指向的东西的大小 / 类型，权限和时间用链接本身的
-        let m = if is_link { path.metadata().unwrap_or_else(|_| lm.clone()) } else { lm.clone() };
-        let kind = if is_link { "symlink" } else if m.is_dir() { "directory" } else if m.is_file() { "file" } else { "other" };
-        let (mut size, mut files, mut dirs, mut partial) = (m.len(), 0, 0, false);
-        if m.is_dir() {
-            size = 0;
-            let deadline = Instant::now() + Duration::from_secs(3);
-            for entry in walkdir::WalkDir::new(&path).min_depth(1).into_iter().flatten() {
-                if Instant::now() > deadline {
-                    partial = true;
-                    break;
-                }
-                let ft = entry.file_type();
-                if ft.is_dir() {
-                    dirs += 1;
-                } else {
-                    files += 1;
-                    size += entry.metadata().map(|m| m.len()).unwrap_or(0);
-                }
-            }
-        }
-        Ok(StatInfo {
-            path: path.display().to_string(),
-            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
-            kind,
-            link_target: is_link.then(|| fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default()),
-            size,
-            mode: lm.mode() & 0o7777,
-            uid: lm.uid(),
-            gid: lm.gid(),
-            modified: lm.mtime(),
-            accessed: lm.atime(),
-            changed: lm.ctime(),
-            files,
-            dirs,
-            partial,
-        })
-    })
+    let result = tokio::task::spawn_blocking(move || crate::filesystem::ops::stat(&path))
     .await;
     match result {
         Ok(Ok(info)) => Json(ApiResponse::success(info)),
@@ -151,22 +91,7 @@ pub async fn chmod(State(state): State<AppState>, Query(scope): Query<Scope>, Js
         return err(400, format!("权限格式不对: {}", req.mode));
     };
     let recursive = req.recursive;
-    let result = tokio::task::spawn_blocking(move || -> io::Result<u64> {
-        let set = |p: &Path| fs::set_permissions(p, fs::Permissions::from_mode(mode));
-        if !recursive || !path.is_dir() {
-            set(&path)?;
-            return Ok(1);
-        }
-        let mut n = 0;
-        for entry in walkdir::WalkDir::new(&path) {
-            let entry = entry?;
-            if !entry.path_is_symlink() {
-                set(entry.path())?;
-                n += 1;
-            }
-        }
-        Ok(n)
-    })
+    let result = tokio::task::spawn_blocking(move || crate::filesystem::ops::chmod(&path, mode, recursive))
     .await;
     match result {
         Ok(Ok(n)) => Json(ApiResponse::success(format!("已修改 {n} 项"))),
@@ -373,32 +298,7 @@ pub async fn paste(State(state): State<AppState>, Query(scope): Query<Scope>, Js
 }
 
 fn paste_all(sources: &[PathBuf], dest: &Path, moving: bool, p: &Progress) -> io::Result<String> {
-    // 移动到原来所在的文件夹：什么都不用做
-    let sources: Vec<&PathBuf> = sources.iter().filter(|s| !(moving && s.parent() == Some(dest))).collect();
-    // 同一个分区里的移动直接改名，不计进度；剩下的要逐字节复制
-    // 跨分区不能 rename：PS5 内核碰到跨挂载点的 rename 会 panic（不是报 EXDEV），先比设备号
-    let dest_dev = dest.metadata()?.dev();
-    let mut to_copy = Vec::new();
-    for src in sources {
-        let target = free_name(dest, src);
-        if moving && src.symlink_metadata()?.dev() == dest_dev {
-            fs::rename(src, &target)?;
-            continue;
-        }
-        to_copy.push((src, target));
-    }
-    let total: u64 = to_copy.iter().map(|(s, _)| tree_size(s)).sum();
-    p.total.store(total, Ordering::Relaxed);
-    for (src, target) in &to_copy {
-        if let Err(e) = copy_tree(src, target, p) {
-            // 半截的目标删掉，来源原封不动
-            let _ = remove_any(target);
-            return Err(e);
-        }
-        if moving {
-            remove_any(src)?;
-        }
-    }
+    crate::filesystem::ops::copy_or_move(sources, dest, moving, |t| p.total.store(t, Ordering::Relaxed), &|n| p.add(n))?;
     Ok(dest.display().to_string())
 }
 
@@ -445,7 +345,7 @@ pub async fn compress(State(state): State<AppState>, Query(scope): Query<Scope>,
     let title = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Json(ApiResponse::success(spawn_job("zip", title, move |p| {
         zip_tree(&src, &dest, level, p).inspect_err(|_| {
-            let _ = fs::remove_file(&dest); // 失败或取消：删掉半截的压缩包
+            let _ = crate::filesystem::delete::delete_file(&dest); // 失败或取消：删掉半截的压缩包
         })
     })))
 }
@@ -455,7 +355,7 @@ pub async fn compress(State(state): State<AppState>, Query(scope): Query<Scope>,
 fn zip_tree(src: &Path, dest: &Path, level: Option<i32>, p: &Progress) -> io::Result<String> {
     use zip::write::FileOptions;
     use zip::CompressionMethod;
-    p.total.store(tree_size(src), Ordering::Relaxed);
+    p.total.store(crate::filesystem::ops::tree_size(src), Ordering::Relaxed);
     let base = src.parent().unwrap_or(Path::new("/"));
     let file = fs::File::options().write(true).create_new(true).open(dest)?;
     let mut zip = zip::ZipWriter::new(io::BufWriter::with_capacity(4 << 20, file));
@@ -487,67 +387,6 @@ fn zip_tree(src: &Path, dest: &Path, level: Option<i32>, p: &Progress) -> io::Re
     }
     zip.finish()?.flush()?;
     Ok(dest.display().to_string())
-}
-
-/// dest 下与 src 同名、但不和已有文件冲突的路径：`a.txt` → `a (2).txt`
-fn free_name(dest: &Path, src: &Path) -> PathBuf {
-    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let first = dest.join(&name);
-    if first.symlink_metadata().is_err() {
-        return first;
-    }
-    let is_dir = src.is_dir();
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 && !is_dir => (&name[..i], &name[i..]),
-        _ => (name.as_str(), ""),
-    };
-    (2..).map(|n| dest.join(format!("{stem} ({n}){ext}"))).find(|p| p.symlink_metadata().is_err()).unwrap()
-}
-
-fn tree_size(path: &Path) -> u64 {
-    walkdir::WalkDir::new(path)
-        .into_iter()
-        .flatten()
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.metadata().map(|m| m.len()).unwrap_or(0))
-        .sum()
-}
-
-fn remove_any(path: &Path) -> io::Result<()> {
-    match path.symlink_metadata() {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(_) => Ok(()),
-    }
-}
-
-/// 复制文件 / 文件夹（保留权限；符号链接复制成链接）
-fn copy_tree(src: &Path, dst: &Path, p: &Progress) -> io::Result<()> {
-    let meta = src.symlink_metadata()?;
-    let ft = meta.file_type();
-    if ft.is_symlink() {
-        std::os::unix::fs::symlink(fs::read_link(src)?, dst)
-    } else if ft.is_dir() {
-        fs::create_dir(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            copy_tree(&entry.path(), &dst.join(entry.file_name()), p)?;
-        }
-        fs::set_permissions(dst, meta.permissions())
-    } else {
-        let mut from = fs::File::open(src)?;
-        let mut to = fs::File::create(dst)?;
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            let n = from.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            to.write_all(&buf[..n])?;
-            p.add(n as u64)?;
-        }
-        fs::set_permissions(dst, meta.permissions())
-    }
 }
 
 #[cfg(test)]

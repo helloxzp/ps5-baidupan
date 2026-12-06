@@ -2,8 +2,9 @@
 //
 // 提供模拟操作系统文件资源管理器的能力，用于上传文件选择
 
+pub mod delete;
+pub mod ops;
 mod guard;
-pub use guard::{DELETING, DELETING_PREFIX};
 mod service;
 mod types;
 

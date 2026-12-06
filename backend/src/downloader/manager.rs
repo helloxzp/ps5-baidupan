@@ -105,7 +105,8 @@ async fn cleanup_deleted_task_files(
 
     let mut final_result = Ok(());
     if ((completed && delete_file) || encrypted_intermediate) && local_path.exists() {
-        match tokio::fs::remove_file(local_path).await {
+        // 改名藏起来后在后台删（大文件在 PS5 上要删好几秒）
+        match crate::filesystem::delete::delete_file(local_path) {
             Ok(()) => info!("已删除本地文件: {:?}", local_path),
             Err(e) => {
                 final_result = Err(anyhow::Error::new(e)
@@ -124,7 +125,7 @@ async fn cleanup_deleted_task_files(
     }
     for temp_path in temp_paths {
         if temp_path.exists() {
-            if let Err(e) = tokio::fs::remove_file(&temp_path).await {
+            if let Err(e) = crate::filesystem::delete::delete_file(&temp_path) {
                 warn!("清理下载临时文件失败: {:?} - {}", temp_path, e);
             } else {
                 info!("已清理下载临时文件: {:?}", temp_path);

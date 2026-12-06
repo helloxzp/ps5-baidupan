@@ -217,7 +217,7 @@
         <el-table-column label="大小" width="120" prop="size" sortable="custom">
           <template #default="{ row }">
             <span v-if="row.entryType === 'file'">{{ formatFileSize(row.size) }}</span>
-            <span v-else-if="row.id !== UP_ID">-</span>
+            <span v-else-if="row.id !== UP_ID" class="dir-size" @click.stop="calcDirSize(row.path)">{{ dirSizeText(row.path) }}</span>
             <span v-else></span>
           </template>
         </el-table-column>
@@ -302,7 +302,7 @@
               <div class="file-card-name">{{ item.name }}</div>
               <div class="file-card-meta">
                 <span v-if="item.entryType === 'file'">{{ formatFileSize(item.size) }}</span>
-                <span v-else>文件夹</span>
+                <span v-else class="dir-size" @click.stop="calcDirSize(item.path)">文件夹 · {{ dirSizeText(item.path) }}</span>
                 <span class="meta-divider">·</span>
                 <span>{{ formatTime(item.updatedAt) }}</span>
               </div>
@@ -884,6 +884,23 @@ function toggleTasks() {
 const baseName = (p: string) => p.split(PATH_SEPARATOR_RE).pop() || p
 
 // 解压弹窗：默认解到压缩包所在目录、和压缩包同名的文件夹；当前目录里已有同名的先在界面上避开（后端也会再避一次）
+// 文件夹大小：点「计算」才统计（大文件夹要遍历很久），结果按路径记住，切目录回来还在
+const dirSizes = reactive<Record<string, string>>({})
+function dirSizeText(path: string): string {
+  return dirSizes[path] ?? '计算'
+}
+async function calcDirSize(path: string) {
+  if (dirSizes[path] && dirSizes[path] !== '失败') return
+  dirSizes[path] = '计算中…'
+  try {
+    const info = await statLocal(path)
+    // 文件太多时后端只统计一部分，显示成「≥ 大小」
+    dirSizes[path] = `${info.partial ? '≥ ' : ''}${formatFileSize(info.size)}`
+  } catch {
+    dirSizes[path] = '失败'
+  }
+}
+
 const extractForm = reactive({ visible: false, picking: false, path: '', dir: '', folder: '' })
 // 每个压缩包这次选的位置，要密码重试时沿用
 const extractTargets: Record<string, { dir: string; folder: string }> = {}
@@ -1415,6 +1432,11 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
 
 .mode-switch {
   flex-shrink: 0;
+}
+
+.dir-size {
+  color: var(--el-color-primary);
+  cursor: pointer;
 }
 
 .task-speed {

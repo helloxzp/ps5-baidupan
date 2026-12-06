@@ -318,28 +318,20 @@ fn remove_emptied_dirs(root: &Path, removed_files: &[PathBuf], root_removable: b
     }
 }
 
-/// 补删子任务专属临时文件（删除任务时可能因句柄未释放而失败），返回补删成功的路径
+/// 补删子任务专属临时文件（删除任务时可能因句柄未释放而失败），返回补删的路径
 fn retry_remove_temp_files(temp_files: &[PathBuf]) -> Vec<PathBuf> {
-    let mut removed = Vec::new();
-    for path in temp_files {
-        match std::fs::remove_file(path) {
-            Ok(()) => {
-                info!("补删下载临时文件: {:?}", path);
-                removed.push(path.clone());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => warn!("补删下载临时文件失败: {:?}, 错误: {}", path, e),
-        }
+    let removed = crate::filesystem::delete::delete_files(temp_files, || {});
+    for path in &removed {
+        info!("补删下载临时文件: {:?}", path);
     }
     removed
 }
 
 /// 取消文件夹下载并删除文件的磁盘收尾（在 spawn_blocking 中执行）
 ///
-/// 1. 补删残留的子任务临时文件；
-/// 2. `existed_before` 中删除任务后已不存在的，即为子任务实际删掉的文件；
-/// 3. 删除已归档的已完成子任务文件；
-/// 4. 沿以上实际删除的文件清理变空的目录。
+/// 1. `existed_before` 中删除任务后已不存在的，即为子任务实际删掉的文件；
+/// 2. 补删残留的子任务临时文件、删除已归档的已完成子任务文件（先藏起来，后台删，见 filesystem::delete）；
+/// 3. 后台删完后沿以上文件清理变空的目录。
 ///
 /// 返回删除的归档文件数。
 fn remove_folder_outputs_blocking(
@@ -349,29 +341,55 @@ fn remove_folder_outputs_blocking(
     temp_files: &[PathBuf],
     root_removable: bool,
 ) -> usize {
-    let mut removed = retry_remove_temp_files(temp_files);
-    removed.extend(existed_before.into_iter().filter(|p| !p.exists()));
-
-    let mut archived_removed = 0usize;
-    for path in archived {
-        if !path_is_inside(root, path) {
-            warn!(
-                "跳过不在文件夹目录内的历史文件: {:?} (root={:?})",
-                path, root
-            );
-            continue;
-        }
-        match std::fs::remove_file(path) {
-            Ok(()) => {
-                archived_removed += 1;
-                removed.push(path.clone());
+    let mut removed: Vec<PathBuf> = existed_before.into_iter().filter(|p| !p.exists()).collect();
+    let archived: Vec<PathBuf> = archived
+        .iter()
+        .filter(|path| {
+            let inside = path_is_inside(root, path);
+            if !inside {
+                warn!("跳过不在文件夹目录内的历史文件: {:?} (root={:?})", path, root);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => warn!("删除文件夹下载的文件失败: {:?}, 错误: {}", path, e),
-        }
-    }
+            inside
+        })
+        .cloned()
+        .collect();
+    let mut candidates = temp_files.to_vec();
+    candidates.extend(archived.iter().cloned());
+
+    // 收尾要用到的路径先算好：删除是异步的，回调里拿不到 delete_files 的返回值
+    let all: Vec<PathBuf> = removed.iter().cloned().chain(candidates.iter().cloned()).collect();
+    let root_owned = root.to_path_buf();
+    let hidden = crate::filesystem::delete::delete_files(&candidates, move || {
+        clean_dirs_after_delete(&root_owned, &all, root_removable)
+    });
+    let archived_removed = hidden.iter().filter(|p| archived.contains(p)).count();
+    removed.extend(hidden);
+    // 子任务自己删的文件（delete_task）也在后台删，已经变空的目录现在就清掉
     remove_emptied_dirs(root, &removed, root_removable);
     archived_removed
+}
+
+/// 后台删完后清理变空的目录。子任务的文件由 delete_task 各自在后台删，可能还没删完：
+/// 目录里还有待删文件时等一等再试（最多 30 秒）。
+fn clean_dirs_after_delete(root: &Path, files: &[PathBuf], root_removable: bool) {
+    for _ in 0..30 {
+        remove_emptied_dirs(root, files, root_removable);
+        let pending = root.exists()
+            && walkdir::WalkDir::new(root)
+                .into_iter()
+                .flatten()
+                .any(|e| crate::filesystem::delete::is_deleting_name(e.file_name()));
+        if !pending {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    if root.exists() {
+        // 留下的是不属于这次下载的文件（用户自己的、跳过没下的），或目录不归这次下载所有
+        info!("文件夹下载的文件已删完，目录里还有其他文件，保留: {:?}", root);
+    } else {
+        info!("文件夹下载的文件已删完，目录已删除: {:?}", root);
+    }
 }
 
 impl FolderDownloadManager {
@@ -6471,6 +6489,13 @@ mod tests {
         );
 
         assert!(!leftover.exists());
+        // 临时文件在后台删，删完才清目录
+        for _ in 0..250 {
+            if !root.join("a").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(!root.join("a").exists(), "补删临时文件后变空的目录应清理");
         assert!(!root.join("b").exists(), "子任务删掉文件后变空的目录应清理");
         assert!(root.exists());
@@ -6574,6 +6599,13 @@ mod tests {
 
         fm.cancel_folder(&folder_id, true).await.unwrap();
 
+        // 已完成的文件先改名藏起来、后台再删，等它删完
+        for _ in 0..100 {
+            if !root.join("sub").exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         assert!(
             !root.join("sub").exists(),
             "已完成的下载文件及其空目录应删除"

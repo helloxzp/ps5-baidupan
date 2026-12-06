@@ -189,9 +189,11 @@
     />
 
     <!-- 文件列表 -->
+    <!-- 加载遮罩挂在整个列表区域上，转圈在正中间（同分享管理） -->
     <div
         class="file-list"
         :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0 }"
+        v-loading="loading"
         ref="fileListRef"
         @scroll="handleScroll"
         @contextmenu="handleBlankContextMenu"
@@ -200,7 +202,6 @@
       <el-table
           v-if="!isMobile"
           ref="fileTableRef"
-          v-loading="loading"
           :data="fileList"
           style="width: 100%"
           @row-click="handleRowClick"
@@ -281,7 +282,7 @@
       </el-table>
 
       <!-- 移动端卡片视图 -->
-      <div v-else class="mobile-file-list" v-loading="loading">
+      <div v-else class="mobile-file-list">
         <div
             v-for="item in fileList"
             :key="item.fs_id"
@@ -750,6 +751,12 @@ const searchWrapperRef = ref<HTMLElement | null>(null)
 
 // 请求版本号，用于取消过期的请求回调
 let fileRequestVersion = 0
+// 每页条数：百度接口一次要 0.6~1.8 秒，一页多拿点，大多数目录一次就加载完
+const PAGE_SIZE = 200
+// 进过的目录先显示上次的列表，同时后台重新获取（百度接口慢，进目录 / 返回上级不用干等）
+// ponytail: 只按「账号 + 排序 + 目录」记最近 50 个目录，增删改后靠重新获取纠正
+const dirCache = new Map<string, { list: FileItem[]; hasMore: boolean; page: number }>()
+const dirCacheKey = (uid: unknown, dir: string) => `${uid}|${sortOrder.value}|${sortDesc.value}|${normalizeDirPath(dir)}`
 
 // 「定位到网盘」高亮的文件路径（从上传管理跳转过来时设置，切换目录后清除）
 const locatedPath = ref<string | null>(null)
@@ -788,24 +795,39 @@ async function loadFiles(
   // 请求发起时的账号：记忆目录按账号区分
   const ownerUid = authStore.activeUid
 
+  // 进别的目录且之前来过：先显示缓存，不挡加载遮罩（刷新当前目录不用缓存，列表本来就在）
+  const cached = !append && normalizeDirPath(dir) !== normalizeDirPath(currentDir.value)
+      ? dirCache.get(dirCacheKey(ownerUid, dir))
+      : undefined
+  if (cached) {
+    fileList.value = cached.list
+    currentDir.value = dir
+    hasMore.value = cached.hasMore
+    currentPage.value = cached.page
+    selectedFiles.value = []
+    syncDirToUrl(dir)
+  }
+
   if (append) {
     loadingMore.value = true
   } else {
-    loading.value = true
+    loading.value = !cached
     pendingDir.value = dir
     locatedPath.value = null
     // 切换目录/刷新时，清掉可能残留的分页 loading，避免被上一目录的在途分页请求
     // 卡住（其回调因版本过期而不再复位 loadingMore）
     loadingMore.value = false
-    currentPage.value = 1
-    hasMore.value = true
+    if (!cached) {
+      currentPage.value = 1
+      hasMore.value = true
+    }
   }
 
   // 追加时请求下一页；页码只在成功后前进，避免失败时无限累加
   const requestPage = append ? currentPage.value + 1 : 1
 
   try {
-    const data = await getFileList(dir, requestPage, 50, sortOrder.value, sortDesc.value)
+    const data = await getFileList(dir, requestPage, PAGE_SIZE, sortOrder.value, sortDesc.value)
     if (version !== fileRequestVersion) return 'ok'
 
     if (append) {
@@ -824,6 +846,9 @@ async function loadFiles(
 
     hasMore.value = data.has_more
     currentPage.value = data.page
+    dirCache.delete(dirCacheKey(ownerUid, dir)) // 删了再加，Map 的顺序就是最近使用顺序
+    dirCache.set(dirCacheKey(ownerUid, dir), { list: fileList.value, hasMore: data.has_more, page: data.page })
+    if (dirCache.size > 50) dirCache.delete(dirCache.keys().next().value!)
     return 'ok'
   } catch (error: any) {
     if (version !== fileRequestVersion) return 'ok'

@@ -6,14 +6,6 @@ use std::path::{Path, PathBuf};
 
 use super::types::{FilesystemConfig, FsError, FsErrorCode};
 
-/// 后台删除时先把文件夹改名成 `.__deleting-<纳秒>-<原名>`（见 local_files::delete_in_background），
-/// 这种名字任何模式下都不显示。
-pub const DELETING_PREFIX: &str = ".__deleting-";
-
-/// 正在删的那些名字；不在这里的 `.__deleting-` 是删到一半 payload 退出留下的，列目录时接着删
-pub static DELETING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::ffi::OsString>>> =
-    std::sync::LazyLock::new(Default::default);
-
 /// Windows 上 `canonicalize()` 会返回扩展长度路径前缀，前端无法正确解析。
 /// 此函数将其剥离为普通路径：
 ///   - `\\?\C:\path`         → `C:\path`       （本地磁盘）
@@ -217,7 +209,7 @@ impl PathGuard {
     /// 检查是否为隐藏文件
     pub fn is_hidden(&self, path: &Path) -> bool {
         // 正在后台删除的文件夹（改名成 .__deleting-…）任何模式下都不显示
-        if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(DELETING_PREFIX)) {
+        if path.file_name().is_some_and(super::delete::is_deleting_name) {
             return true;
         }
         if self.config.show_hidden {
