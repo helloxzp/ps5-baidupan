@@ -42,6 +42,8 @@ pub struct JobView {
     major_faults: u64,
     /// 本进程常驻内存峰值（MiB）
     max_rss_mib: u64,
+    /// 解压线程（UnRAR 解压主线程）累计 CPU 毫秒
+    thread_cpu_ms: u64,
 }
 
 /// (CPU 毫秒, 硬缺页次数, 常驻内存峰值 MiB)
@@ -153,6 +155,7 @@ pub async fn list_jobs() -> Json<ApiResponse<Vec<JobView>>> {
             cpu_ms,
             major_faults,
             max_rss_mib,
+            thread_cpu_ms: j.progress.thread_cpu_ms(),
         })
         .collect();
     Json(ApiResponse::success(views))

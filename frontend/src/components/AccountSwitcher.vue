@@ -204,6 +204,7 @@ async function onCommand(cmd: string | number) {
 }
 
 .account-switcher__name {
+  line-height: 1.5; /* overflow:hidden 下行高太小会裁掉字的下沿 */
   max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -242,6 +243,7 @@ async function onCommand(cmd: string | number) {
 
 .account-switcher__item-name {
   flex: 1 1 auto;
+  line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

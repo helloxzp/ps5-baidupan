@@ -89,9 +89,25 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// 正在解压到的文件夹（解压期间不许删除 / 改名 / 移走）
     pub dest: Mutex<Option<PathBuf>>,
+    /// 解压线程（也是 UnRAR 解压主线程）累计 CPU 毫秒，由它自己定时记下
+    /// （PS5 上从别的线程读这个线程的 CPU 时钟，读到的是读的那个线程的）
+    thread_cpu_ms: AtomicU64,
 }
 
 impl Progress {
+    /// 解压线程累计用的 CPU 毫秒：接近墙钟说明它一直在算，明显少说明在等读写
+    pub fn thread_cpu_ms(&self) -> u64 {
+        self.thread_cpu_ms.load(Ordering::Relaxed)
+    }
+
+    /// 在解压线程里调用：记下本线程的 CPU 时间
+    fn note_thread_cpu(&self) {
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+            self.thread_cpu_ms.store(ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000, Ordering::Relaxed);
+        }
+    }
+
     pub fn bytes(&self) -> u64 {
         let writing = self
             .current
@@ -533,7 +549,15 @@ fn unpack_rar(
         // 非固实包 UnRAR 把窗口限到 1 GB，更远的回看从已经写出的文件里读（落后 ≤ 12 MB，远小于 1 GB）。
         let reader = fs::File::open(&out)?;
         unsafe { bdps5_set_far_fd(std::os::fd::AsRawFd::as_raw_fd(&reader)) };
-        let (next, written) = write_behind(file, |sink| header.process_to(sink, &p.cancel));
+        let (next, written) = write_behind(file, |sink| {
+            header.process_to(
+                |data| {
+                    p.note_thread_cpu();
+                    sink(data)
+                },
+                &p.cancel,
+            )
+        });
         unsafe { bdps5_set_far_fd(-1) };
         *p.current.lock().unwrap() = None;
         p.check_cancel()?; // 取消时 UnRAR 中途停下并报错，按取消处理

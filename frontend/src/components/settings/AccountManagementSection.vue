@@ -246,6 +246,7 @@ async function confirmDelete(row: AccountSummary) {
 }
 
 .account-cell__name {
+  line-height: 1.5; /* overflow:hidden 下行高太小会裁掉字的下沿 */
   font-weight: 500;
   font-size: 14px;
   color: var(--el-text-color-primary);

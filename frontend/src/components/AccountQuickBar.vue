@@ -103,6 +103,7 @@ async function handleSwitch(uid: number) {
 }
 
 .account-quick-bar__name {
+  line-height: 1.5; /* overflow:hidden 下行高太小会裁掉字的下沿 */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

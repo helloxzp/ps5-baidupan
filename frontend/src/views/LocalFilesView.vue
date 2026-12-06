@@ -30,11 +30,11 @@
       <div v-if="!isMobile" class="toolbar-buttons">
         <el-tag v-if="readOnlyHere" type="info" class="readonly-tag">系统目录 · 只读</el-tag>
         <template v-if="selectedFiles.length > 0">
-          <el-button v-if="!readOnlyHere" @click="setClipboard('move', selectedFiles)">
+          <el-button v-if="!readOnlyHere" type="warning" @click="setClipboard('move', selectedFiles)">
             <el-icon><Scissor /></el-icon>
             剪切
           </el-button>
-          <el-button @click="setClipboard('copy', selectedFiles)">
+          <el-button type="warning" @click="setClipboard('copy', selectedFiles)">
             <el-icon><CopyDocument /></el-icon>
             复制
           </el-button>
@@ -48,11 +48,11 @@
             删除 ({{ selectedFiles.length }})
           </el-button>
         </template>
-        <el-button v-if="!readOnlyHere" @click="handleMkdir">
+        <el-button v-if="!readOnlyHere" type="primary" @click="handleMkdir">
           <el-icon><FolderAdd /></el-icon>
           新建文件夹
         </el-button>
-        <el-button v-if="!readOnlyHere" type="primary" @click="fileInputRef?.click()">
+        <el-button v-if="!readOnlyHere" type="success" @click="fileInputRef?.click()">
           <el-icon><Upload /></el-icon>
           上传
         </el-button>
@@ -64,10 +64,10 @@
 
       <!-- 移动端工具栏 -->
       <div v-else class="toolbar-buttons-mobile">
-        <el-button v-if="!readOnlyHere" circle @click="handleMkdir">
+        <el-button v-if="!readOnlyHere" type="primary" circle @click="handleMkdir">
           <el-icon><FolderAdd /></el-icon>
         </el-button>
-        <el-button v-if="!readOnlyHere" type="primary" circle @click="fileInputRef?.click()">
+        <el-button v-if="!readOnlyHere" type="success" circle @click="fileInputRef?.click()">
           <el-icon><Upload /></el-icon>
         </el-button>
         <el-button type="primary" circle @click="refreshFileList">
