@@ -197,7 +197,7 @@ void Unpack::Init(uint64 WinSize,bool Solid)
     FarSegs.clear();
     FarRawSize=0;
     if (FarRawFd>=0)
-      ftruncate(FarRawFd,0);
+      (void)!ftruncate(FarRawFd,0); // 失败也无妨：FarRawSize 已归零，旧内容不会再被读
     FarFd=bdps5_far_fd;
     if (FarAllowed && FarFd>=0 && WinSize>BDPS5_FAR_WIN)
     {
