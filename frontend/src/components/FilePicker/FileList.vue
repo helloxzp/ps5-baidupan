@@ -277,11 +277,16 @@ function formatSize(bytes: number | null): string {
 }
 
 .mobile-file-card.is-directory {
-  background: #fffbf0;
+  background: #f4f7fc; /* 和网盘、本地文件页的文件夹卡片同色 */
 }
 
 .mobile-file-card.is-directory:active {
-  background: #fff3d9;
+  background: #e8eef8;
+}
+
+/* 选中的文件夹仍显示选中色（上面的文件夹底色写在后面，会把选中色盖掉） */
+.mobile-file-card.is-directory.is-selected {
+  background: var(--el-color-primary-light-9);
 }
 
 .card-checkbox {

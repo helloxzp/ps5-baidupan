@@ -2,17 +2,29 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
 import LocalFilesView from '../LocalFilesView.vue'
 
 const responsive = vi.hoisted(() => ({ isMobile: true }))
+
+// 页面会读写地址栏 ?mode=&dir=：给一个空路由
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: {} }),
+  useRouter: () => ({ replace: vi.fn() }),
+}))
 
 vi.mock('@/utils/responsive', () => ({
   useIsMobile: () => ref(responsive.isMobile),
 }))
 
-vi.mock('@/api/localFiles', () => ({
+// 其余导出用真实实现（纯函数），会发请求的轮询接口一律返回空
+vi.mock('@/api/localFiles', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/localFiles')>()),
   listLocalFiles: vi.fn(),
   deleteLocalFiles: vi.fn(),
+  listArchiveJobs: vi.fn().mockResolvedValue([]),
+  listPkgJobs: vi.fn().mockResolvedValue([]),
+  listFileJobs: vi.fn().mockResolvedValue([]),
 }))
 
 function makeEntry(overrides: Record<string, unknown> = {}) {
@@ -42,7 +54,7 @@ async function mountView() {
   const wrapper = mount(LocalFilesView, {
     attachTo: document.body,
     global: {
-      plugins: [ElementPlus],
+      plugins: [ElementPlus, createPinia()],
       stubs: {
         'el-table': true,
         'el-table-column': true,

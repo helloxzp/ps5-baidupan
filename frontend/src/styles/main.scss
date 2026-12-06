@@ -39,3 +39,106 @@ body {
   background-color: transparent;
 }
 
+
+// 各页面头部右侧的工具栏（网盘 / 本地文件的 .toolbar-buttons，其余页的 .header-right / .header-actions）：
+// 电脑端统一 28px 高、13px 字、间距 8px。手机端另有规则（_mobile-toolbar.scss），这里不管。
+// hover: hover 排除手机（窄屏或手机 UA 都算手机端，平板横屏宽度也可能 ≥ 768）
+$header-control: 28px;
+@media (min-width: 768px) and (hover: hover) {
+  .toolbar-buttons,
+  .header-right,
+  .header-actions {
+    gap: 8px !important; // 各页 scoped 样式里的 10px / 12px 统一掉
+
+    .el-button + .el-button {
+      margin-left: 0; // 间距由 gap 管
+    }
+
+    .el-button {
+      height: $header-control;
+      padding: 0 12px;
+      font-size: 13px;
+
+      &.is-circle {
+        width: $header-control;
+        padding: 0;
+      }
+    }
+
+    .el-input {
+      --el-input-height: #{$header-control};
+      font-size: 13px;
+    }
+
+    .el-select__wrapper {
+      min-height: $header-control;
+      padding: 2px 10px;
+      font-size: 13px;
+      line-height: 22px;
+    }
+
+    .el-tag {
+      height: $header-control;
+    }
+  }
+
+  // 头部左侧（本地文件的「下载目录 / 系统目录」、路径）跟右侧一样大
+  .toolbar-buttons,
+  .header-right,
+  .header-actions,
+  .header-left,
+  .breadcrumb-bar {
+    .el-radio-button__inner {
+      height: $header-control;
+      padding: 0 12px;
+      font-size: 13px;
+      line-height: $header-control - 2px;
+    }
+  }
+
+  .breadcrumb-bar .el-breadcrumb {
+    font-size: 13px;
+  }
+
+  // 下载 / 上传 / 转存等页头部左侧：「N 个任务进行中」+ 账号筛选（页面标题在最上面的顶栏，这里不再重复）
+  .header-left {
+    gap: 12px !important;
+
+    .el-tag {
+      height: $header-control;
+      padding: 0 10px;
+      font-size: 13px;
+    }
+  }
+}
+
+// 手机上点按时浏览器自带的蓝色高亮块去掉（按下反馈由各处自己的 :active 底色负责）
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+// 列表卡片长按不选中文字（选中会整张卡片发蓝）
+.mobile-file-card,
+.mobile-up-row {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+
+// 按钮里图标（写在默认插槽里的 <el-icon>）和文字之间留 4px：Element 只给 :icon 属性的图标留间距，
+// 插槽里的图标会贴着文字（「⇧上传」）。圆按钮只有图标，不加。
+.el-button:not(.is-circle) > span > .el-icon:first-child {
+  margin-right: 4px;
+}
+
+// 加载中的按钮只显示转圈：插槽里写的图标（<el-icon><Refresh/></el-icon>）Element 不会替换，
+// 会和转圈图标并排挤在一起（圆按钮里两个图标）。加载时把插槽里打头的图标藏掉。
+.el-button.is-loading > span > .el-icon:first-child {
+  display: none;
+}
+
+// 圆按钮只有图标：整段插槽都藏掉，否则空的 span 还带着 Element 给的 6px 左边距，转圈偏到左边
+.el-button.is-circle.is-loading > span {
+  display: none;
+}

@@ -3,7 +3,6 @@
     <!-- 顶部工具栏 -->
     <div class="toolbar">
       <div class="header-left">
-        <h2 v-if="!isMobile">离线下载</h2>
         <el-tag :type="activeCountType" size="large">
           {{ activeCount }} 个任务进行中
         </el-tag>
@@ -16,7 +15,7 @@
             <el-icon><Plus /></el-icon>
             添加任务
           </el-button>
-          <el-button @click="handleRefresh" :loading="isRefreshing">
+          <el-button @click="handleRefresh">
             <el-icon><Refresh /></el-icon>
             刷新
           </el-button>
@@ -26,7 +25,7 @@
           <el-button type="primary" circle aria-label="添加任务" title="添加任务" @click="showAddDialog = true">
             <el-icon><Plus /></el-icon>
           </el-button>
-          <el-button circle aria-label="刷新" title="刷新" @click="handleRefresh" :loading="isRefreshing">
+          <el-button circle aria-label="刷新" title="刷新" @click="handleRefresh">
             <el-icon><Refresh /></el-icon>
           </el-button>
         </template>
@@ -39,7 +38,7 @@
           v-if="!loading && displayedTasks.length === 0"
           description="暂无离线下载任务"
       />
-      <el-table v-else :data="displayedTasks" v-loading="loading" style="width: 100%">
+      <el-table v-else :data="displayedTasks" v-loading="loading || isRefreshing" style="width: 100%">
         <el-table-column prop="task_name" label="任务名称" min-width="200" show-overflow-tooltip />
         <el-table-column label="状态" width="120">
           <template #default="{ row }">
@@ -67,7 +66,8 @@
     </div>
 
     <!-- 移动端任务卡片列表 -->
-    <div v-else class="task-cards">
+    <!-- 刷新时和网盘管理一样：按钮不转圈，列表区域显示加载遮罩 -->
+    <div v-else v-loading="loading || isRefreshing" class="task-cards">
       <el-empty
           v-if="!loading && displayedTasks.length === 0"
           description="暂无离线下载任务"
@@ -111,7 +111,6 @@
         v-model="showDetailDialog"
         title="任务详情"
         :width="isMobile ? '95%' : '600px'"
-        :fullscreen="isMobile"
         @close="detailTask = null"
     >
       <div v-if="detailLoading" class="detail-loading">
@@ -209,7 +208,6 @@
         v-model="showAddDialog"
         title="添加离线下载任务"
         :width="isMobile ? '95%' : '550px'"
-        :fullscreen="isMobile"
         @close="resetAddForm"
     >
       <el-form :model="addForm" label-width="100px" :label-position="isMobile ? 'top' : 'right'" @submit.prevent>
@@ -260,12 +258,6 @@
     </el-dialog>
 
     <!-- 网盘路径选择器 -->
-    <NetdiskPathSelector
-        v-model="addForm.save_path"
-        :fs-id="addForm.save_path_fs_id"
-        @update:fs-id="addForm.save_path_fs_id = $event"
-        ref="netdiskPathSelectorRef"
-    />
     <el-dialog
         v-model="showPathSelector"
         title="选择网盘保存路径"
@@ -917,20 +909,16 @@ onUnmounted(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 20px;
-  background: #f5f5f5;
+  background: white; // 同本地文件：白底，工具栏下一条分隔线
   overflow: hidden;
-
-  &.is-mobile {
-    padding: 12px;
-  }
 }
 
 .toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid #e0e0e0;
   flex-shrink: 0;
 
   .header-left {
@@ -953,9 +941,7 @@ onUnmounted(() => {
 
 .task-container {
   flex: 1;
-  background: white;
-  border-radius: 8px;
-  padding: 16px;
+  padding: 20px;
   overflow: auto;
 }
 
@@ -1111,7 +1097,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-bottom: 16px;
+  padding: 12px;
 
   // 隐藏滚动条但保留滚动功能
   -ms-overflow-style: none;
@@ -1123,10 +1109,9 @@ onUnmounted(() => {
 }
 
 .task-card {
-  background: white;
+  background: #f9f9f9; // 同本地文件的手机卡片：浅灰底、无阴影
   border-radius: 12px;
   padding: 16px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
   transition: all 0.2s ease;
   border: 1px solid transparent;
 
@@ -1518,15 +1503,6 @@ onUnmounted(() => {
     }
   }
 
-  // 全屏对话框适配
-  :deep(.el-dialog.is-fullscreen) {
-    border-radius: 0;
-
-    .el-dialog__body {
-      max-height: calc(100vh - 120px);
-    }
-  }
-
   // 移动端表单标签垂直布局
   :deep(.el-form-item) {
     margin-bottom: 18px;
@@ -1623,7 +1599,6 @@ onUnmounted(() => {
   }
 
   .task-container {
-    padding: 14px;
 
     :deep(.el-table) {
       font-size: 13px;
@@ -1861,6 +1836,6 @@ onUnmounted(() => {
 // 手机端工具栏：与下载 / 转存等页同一套规则（styles/_mobile-toolbar.scss）；
 // 页面容器已有 12px 内边距，工具栏自身不再加内边距
 .cloud-dl-view.is-mobile {
-  @include mt.mobile-toolbar($inset: 0, $padding-y: 0, $margin-bottom: 12px);
+  @include mt.mobile-toolbar;
 }
 </style>

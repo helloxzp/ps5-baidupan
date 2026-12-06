@@ -3,7 +3,6 @@
     <!-- 页面标题和操作栏 -->
     <div class="page-header">
       <div class="header-left">
-        <h2 v-if="!isMobile">我的分享</h2>
         <el-tag :type="activeCountType" size="large">
           {{ headerCountText }}
         </el-tag>
@@ -11,7 +10,7 @@
       <div class="header-right">
         <!-- PC端按钮 -->
         <template v-if="!isMobile">
-          <el-button @click="refreshList" :loading="loading">
+          <el-button @click="refreshList">
             <el-icon><Refresh /></el-icon>
             刷新
           </el-button>
@@ -48,7 +47,7 @@
         </template>
         <!-- 移动端按钮 -->
         <template v-else>
-          <el-button circle aria-label="刷新" title="刷新" @click="refreshList" :loading="loading">
+          <el-button circle aria-label="刷新" title="刷新" @click="refreshList">
             <el-icon><Refresh /></el-icon>
           </el-button>
           <el-dropdown
@@ -182,7 +181,8 @@
     </el-table>
 
     <!-- 移动端卡片列表 -->
-    <div v-else class="share-card-list">
+    <!-- 刷新时和网盘管理一样：按钮不转圈，列表区域显示加载遮罩 -->
+    <div v-else v-loading="loading" class="share-card-list">
       <div
           v-for="item in shareList"
           :key="item.shareId"
@@ -850,13 +850,29 @@ onBeforeUnmount(() => {
    容器样式
    ===================== */
 .shares-container {
-  padding: 20px;
   height: 100%;
   display: flex;
   flex-direction: column;
+  background: white; // 同本地文件：白底，工具栏下一条分隔线，内容区自带边距
+
+  > :not(.page-header) {
+    margin-left: 20px;
+    margin-right: 20px;
+  }
+
+  > .page-header + * {
+    margin-top: 20px;
+  }
 
   &.is-mobile {
-    padding: 12px;
+    > :not(.page-header) {
+      margin-left: 12px;
+      margin-right: 12px;
+    }
+
+    > .page-header + * {
+      margin-top: 12px;
+    }
   }
 }
 
@@ -867,7 +883,8 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid #e0e0e0;
   flex-wrap: wrap;
   gap: 12px;
 }
@@ -917,11 +934,10 @@ onBeforeUnmount(() => {
 }
 
 .share-card {
-  background: var(--el-bg-color);
-  border-radius: 8px;
+  background: #f9f9f9; // 同本地文件的手机卡片：浅灰底、无阴影
+  border-radius: 12px;
   padding: 12px;
   margin-bottom: 12px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
   transition: all 0.2s;
 
   &.selected {
@@ -1149,7 +1165,7 @@ onBeforeUnmount(() => {
 // 手机端工具栏：与下载 / 转存等页同一套规则（styles/_mobile-toolbar.scss）；
 // 页面容器已有 12px 内边距，工具栏自身不再加内边距
 .shares-container.is-mobile {
-  @include mt.mobile-toolbar($inset: 0, $padding-y: 0, $margin-bottom: 12px);
+  @include mt.mobile-toolbar;
 }
 
 /* =====================

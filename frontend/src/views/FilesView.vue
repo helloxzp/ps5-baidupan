@@ -2,7 +2,7 @@
   <div class="files-container" :class="{ 'is-mobile': isMobile }">
     <!-- 面包屑导航 -->
     <div class="breadcrumb-bar">
-      <el-breadcrumb separator="/">
+      <el-breadcrumb separator="/" :class="{ 'path-expanded': pathExpanded }">
         <el-breadcrumb-item :class="{ 'is-last': pathParts.length === 0 }">
           <span class="crumb-link" @click="navigateToDir('/')">
             <el-icon>
@@ -16,7 +16,11 @@
             :key="getPathUpTo(index)"
             :class="{ 'is-last': index === pathParts.length - 1 }"
         >
-          <span class="crumb-link" @click="navigateToDir(getPathUpTo(index))">{{ part }}</span>
+          <!-- 手机上路径只占一行、超出省略；点当前这一级展开 / 收起完整路径 -->
+          <span
+              class="crumb-link"
+              @click="isMobile && index === pathParts.length - 1 ? (pathExpanded = !pathExpanded) : navigateToDir(getPathUpTo(index))"
+          >{{ part }}</span>
         </el-breadcrumb-item>
       </el-breadcrumb>
 
@@ -153,21 +157,34 @@
             </el-button>
           </div>
         </div>
-        <el-button type="primary" circle @click="showCreateFolderDialog">
-          <el-icon><FolderAdd /></el-icon>
-        </el-button>
         <el-button type="success" circle @click="showFilePicker = true">
           <el-icon><Upload /></el-icon>
-        </el-button>
-        <el-button type="warning" circle @click="showTransferDialog = true">
-          <el-icon><Share /></el-icon>
-        </el-button>
-        <el-button type="danger" circle @click="showShareDirectDownloadDialog = true" title="分享直下">
-          <el-icon><Download /></el-icon>
         </el-button>
         <el-button type="primary" circle @click="refreshFileList">
           <el-icon><Refresh /></el-icon>
         </el-button>
+        <!-- 不常用的收进「…」，路径和按钮放得下一行（同本地文件页） -->
+        <el-dropdown trigger="click">
+          <el-button circle>
+            <el-icon><MoreFilled /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item @click="showCreateFolderDialog">
+                <el-icon><FolderAdd /></el-icon>
+                新建文件夹
+              </el-dropdown-item>
+              <el-dropdown-item @click="showTransferDialog = true">
+                <el-icon><Share /></el-icon>
+                转存
+              </el-dropdown-item>
+              <el-dropdown-item @click="showShareDirectDownloadDialog = true">
+                <el-icon><Download /></el-icon>
+                分享直下
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
 
@@ -202,7 +219,7 @@
       <el-table
           v-if="!isMobile"
           ref="fileTableRef"
-          :data="fileList"
+          :data="tableRows"
           style="width: 100%"
           @row-click="handleRowClick"
           @row-contextmenu="handleRowContextMenu"
@@ -211,15 +228,16 @@
           :default-sort="{ prop: 'server_filename', order: 'ascending' }"
           :row-class-name="getRowClassName"
       >
-        <el-table-column type="selection" width="55" />
+        <el-table-column type="selection" width="55" :selectable="(row: FileItem) => row.fs_id !== UP_FSID" />
         <el-table-column label="文件名" min-width="400" prop="server_filename" sortable="custom">
           <template #default="{ row }">
             <div class="file-name" :title="(row.is_encrypted || row.is_encrypted_folder) ? `加密${row.isdir === 1 ? '文件夹' : '文件'}: ${row.server_filename}` : ''">
               <el-icon :size="20" class="file-icon">
-                <Folder v-if="row.isdir === 1"/>
+                <Back v-if="row.fs_id === UP_FSID"/>
+                <Folder v-else-if="row.isdir === 1"/>
                 <Document v-else/>
               </el-icon>
-              <span>{{ getDisplayName(row) }}</span>
+              <span>{{ row.fs_id === UP_FSID ? '上一级' : getDisplayName(row) }}</span>
               <el-tag v-if="row.is_encrypted || row.is_encrypted_folder" type="warning" size="small" class="encrypted-tag">
                 加密
               </el-tag>
@@ -230,18 +248,20 @@
         <el-table-column label="大小" width="120" prop="size" sortable="custom">
           <template #default="{ row }">
             <span v-if="row.isdir === 0">{{ formatFileSize(row.size) }}</span>
-            <span v-else>-</span>
+            <!-- 「上一级」也要渲染一个空 span：插槽全空时 el-table 会退回显示 prop（size = 0） -->
+            <span v-else>{{ row.fs_id === UP_FSID ? '' : '-' }}</span>
           </template>
         </el-table-column>
 
         <el-table-column label="修改时间" width="180" prop="server_mtime" sortable="custom">
           <template #default="{ row }">
-            {{ formatTime(row.server_mtime) }}
+            {{ row.fs_id === UP_FSID ? '' : formatTime(row.server_mtime) }}
           </template>
         </el-table-column>
 
         <el-table-column label="操作" width="210" fixed="right" align="right" header-align="center">
           <template #default="{ row }">
+            <template v-if="row.fs_id !== UP_FSID">
             <!-- 分享按钮 -->
             <el-button
                 type="info"
@@ -277,12 +297,18 @@
             >
               重命名
             </el-button>
+            </template>
           </template>
         </el-table-column>
       </el-table>
 
       <!-- 移动端卡片视图 -->
       <div v-else class="mobile-file-list">
+        <div v-if="parentDir" class="mobile-up-row" @click="navigateToDir(parentDir)">
+          <el-icon :size="16"><Back /></el-icon>
+          <span>上一级</span>
+          <span class="mobile-up-row__path">{{ parentDir === '/' ? '根目录' : parentDir }}</span>
+        </div>
         <div
             v-for="item in fileList"
             :key="item.fs_id"
@@ -324,7 +350,6 @@
           <div class="file-card-action">
             <el-button
                 type="info"
-                size="small"
                 circle
                 @click.stop="handleSingleShare(item)"
             >
@@ -332,7 +357,6 @@
             </el-button>
             <el-button
                 type="primary"
-                size="small"
                 circle
                 :loading="item.isdir === 1 && downloadingFolders.has(item.path)"
                 @click.stop="item.isdir === 1 ? handleDownloadFolder(item) : handleDownload(item)"
@@ -340,7 +364,6 @@
               <el-icon><Download /></el-icon>
             </el-button>
             <el-button
-                size="small"
                 circle
                 title="更多操作"
                 @click.stop="handleCardMoreClick($event, item)"
@@ -744,6 +767,19 @@ const searchExpanded = ref(false)
 const searchKeyword = ref('')
 const searchLoading = ref(false)
 const isSearchMode = ref(false)
+
+// 表格 / 卡片第一行的「上一级」（根目录和搜索结果里不显示），同本地文件页
+const UP_FSID = -1
+const parentDir = computed(() => {
+  if (isSearchMode.value || currentDir.value === '/') return ''
+  const i = currentDir.value.replace(/\/+$/, '').lastIndexOf('/')
+  return i <= 0 ? '/' : currentDir.value.slice(0, i)
+})
+const tableRows = computed<FileItem[]>(() =>
+  parentDir.value
+    ? [{ fs_id: UP_FSID, path: parentDir.value, isdir: 1, server_filename: '..', size: 0, server_mtime: 0 } as unknown as FileItem, ...fileList.value]
+    : fileList.value,
+)
 const searchPage = ref(1)
 const searchHasMore = ref(false)
 const searchInputRef = ref<InputInstance>()
@@ -762,6 +798,8 @@ const dirCacheKey = (uid: unknown, dir: string) => `${uid}|${sortOrder.value}|${
 const locatedPath = ref<string | null>(null)
 
 // 路径分割
+const pathExpanded = ref(false)
+watch(currentDir, () => { pathExpanded.value = false })
 const pathParts = computed(() => {
   if (currentDir.value === '/') return []
   return currentDir.value.split('/').filter(p => p)
@@ -2279,6 +2317,7 @@ function openContextMenu(x: number, y: number, targets: FileItem[]) {
 /** PC 表格行右键：与百度网盘网页版一致，右键已选中的行作用于整个选区，否则改为只选中该行 */
 function handleRowContextMenu(row: FileItem, _column: unknown, event: MouseEvent) {
   event.preventDefault()
+  if (row.fs_id === UP_FSID) return
   const inSelection = selectedFiles.value.some((f) => f.fs_id === row.fs_id)
   if (!inSelection) {
     fileTableRef.value?.clearSelection()
@@ -2357,7 +2396,7 @@ void joinPath
 
 <script lang="ts">
 // 图标导入
-export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Download, Share, Loading, Link, Delete, Search, Close, CopyDocument, Rank, Switch, Edit, MoreFilled, Operation} from '@element-plus/icons-vue'
+export {Back, Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Download, Share, Loading, Link, Delete, Search, Close, CopyDocument, Rank, Switch, Edit, MoreFilled, Operation} from '@element-plus/icons-vue'
 </script>
 
 <style scoped lang="scss">
@@ -2432,7 +2471,7 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
 }
 
 .search-wrapper {
-  --toolbar-control-size: 32px;
+  --toolbar-control-size: 28px;
   --search-shell-width: var(--toolbar-control-size);
   --search-expand-width: clamp(180px, 20vw, 232px);
   position: relative;
@@ -2491,6 +2530,9 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
   }
 
   .search-trigger {
+    display: inline-flex; // 图标在按钮里上下左右居中
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
     margin: 0;
     border: none;
@@ -2537,7 +2579,7 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
 
 .search-wrapper.persistent {
   width: clamp(190px, 20vw, 240px);
-  height: 36px;
+  height: 28px; // 和工具栏按钮一样高（styles/main.scss）
 
   .search-shell.persistent {
     position: relative;
@@ -2545,8 +2587,8 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
     right: auto;
     transform: none;
     width: 100%;
-    height: 36px;
-    padding: 2px 8px 2px 4px;
+    height: 28px;
+    padding: 0 8px 0 4px;
     gap: 4px;
     border-radius: 999px;
     background: #f7f8fb;
@@ -2572,9 +2614,9 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
   }
 
   .search-trigger.persistent {
-    width: 30px;
-    height: 30px;
-    min-height: 30px;
+    width: 24px; // 比 28px 的搜索框矮一点，上下居中
+    height: 24px;
+    min-height: 24px;
     color: #94a3b8;
 
     &:hover {
@@ -2675,16 +2717,101 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
     flex-wrap: wrap;
   }
 
-  // 只有搜索框展开/处于搜索结果时才让工具栏独占一整行（搜索框在下方铺满）；
-  // 收起时保持原样，与面包屑同一行。
+  // 路径只占一行，每一级都可以缩短省略；点当前这一级（.path-expanded）显示完整路径
+  .el-breadcrumb {
+    flex: 1 1 0; // 和按钮同一行，剩多少宽占多少
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+
+    :deep(.el-breadcrumb__item) {
+      float: none;
+      display: inline-flex;
+      align-items: center;
+      min-width: 0;
+    }
+
+    :deep(.el-breadcrumb__item:first-child) {
+      flex-shrink: 0;
+    }
+
+    :deep(.el-breadcrumb__inner) {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    // 文字在 .crumb-link 里：它得是块级才能显示省略号
+    :deep(.el-breadcrumb__item:not(:first-child) .crumb-link) {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    // 收起时只显示「主页 / … / 当前文件夹」：中间几级藏起来，第一级的分隔符后面补一个「… /」
+    &:not(.path-expanded) {
+      :deep(.el-breadcrumb__item:not(:first-child):not(.is-last)) {
+        display: none;
+      }
+
+      :deep(.el-breadcrumb__item:first-child:has(~ .el-breadcrumb__item:not(.is-last)) .el-breadcrumb__separator::after) {
+        content: '…\00a0\00a0\00a0/'; // 不换行空格，和其他分隔符一样宽
+        margin-left: 9px;
+      }
+    }
+
+    // 展开时文字在原位置换行，不整段掉到下一行
+    &.path-expanded {
+      flex: 1 1 calc(100% - 28px); // 完整路径单独占一行，按钮换到下面
+      align-items: flex-start;
+
+      :deep(.el-breadcrumb__item:not(:first-child) .crumb-link) {
+        white-space: normal;
+        word-break: break-all;
+        line-height: 1.5;
+      }
+    }
+  }
+
+  // 搜索框展开/处于搜索结果时：工具栏拆开（display: contents），按钮仍和路径同一行，
+  // 只有搜索框（order: 1、占满一行）换到下面
   .toolbar-buttons-mobile.search-open {
-    flex-wrap: wrap;
-    width: 100%;
-    justify-content: flex-end;
+    display: contents;
+  }
+
+  .breadcrumb-bar:has(.search-open) {
+    column-gap: 8px; // 按钮拆开后的间距跟着这里，和收起时一样
+  }
+
+  // 手机上主页图标大一些，好点
+  .crumb-link .el-icon {
+    font-size: 20px;
+  }
+
+  // 收起的搜索按钮：和旁边的圆按钮一个样子（32px 白底细边框的圆）
+  .search-wrapper:not(.expanded):not(.active) .search-trigger {
+    border: 1px solid var(--el-border-color);
+    border-radius: 50%;
+    background: white;
+    color: var(--el-text-color-regular);
+  }
+
+  // 圆按钮之间只用 gap：Element 默认给相邻按钮加的 12px 左边距去掉
+  .toolbar-buttons-mobile .el-button + .el-button {
+    margin-left: 0;
   }
 
   .search-wrapper {
+    --toolbar-control-size: 32px;
     --search-expand-width: 100%;
+
+    // 手机上展开/收起时搜索框会在「圆按钮」和「独占一行」两种布局间切换（定位方式也变），
+    // 宽度动画跑在中途会露出被裁掉的半个圆。手机上直接切换，不做动画。
+    .search-shell,
+    .search-input-area {
+      transition: none;
+    }
 
     &.expanded,
     &.active {
@@ -2700,7 +2827,17 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
         left: auto;
         transform: none;
         width: 100%;
+        height: 36px;
+        // 展开后不要浮起的阴影：浅灰底 + 细边框，和下面的卡片一个风格
+        background: #f5f7fa;
+        box-shadow: none;
+        border: 1px solid var(--el-border-color-lighter);
       }
+    }
+
+    &.expanded,
+    &.active {
+      height: 36px;
     }
   }
 
@@ -2762,12 +2899,40 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
 }
 
 // 移动端卡片列表
+// 手机端「上一级」：比文件夹卡片矮的一条，同样的浅蓝灰底（同本地文件页）
+.mobile-up-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f4f7fc; // 同文件夹卡片的底色
+  color: var(--el-color-primary);
+  font-size: 14px;
+  cursor: pointer;
+
+  &:active {
+    background: #e8eef8;
+  }
+
+  &__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+  }
+}
+
 .mobile-file-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
+// 按下反馈只在点卡片本身时出现：点卡片里的按钮 / 勾选框时卡片底色不变
 .mobile-file-card {
   display: flex;
   align-items: center;
@@ -2782,30 +2947,29 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
   -webkit-touch-callout: none;
 
   // 触摸反馈
-  &:active {
+  &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
     background: #f0f0f0;
-    transform: scale(0.98);
   }
 
   &.is-folder {
-    background: #fffbf0;
+    background: #f4f7fc; // 文件夹：很浅的蓝灰，和文件的浅灰稍有区别
 
-    &:active {
-      background: #fff3d9;
+    &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
+      background: #e8eef8;
     }
   }
 
   &.is-selected {
     background: var(--el-color-primary-light-9);
 
-    &:active {
+    &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
       background: var(--el-color-primary-light-8);
     }
 
     &.is-folder {
       background: var(--el-color-primary-light-9);
 
-      &:active {
+      &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
         background: var(--el-color-primary-light-8);
       }
     }
@@ -2867,19 +3031,18 @@ export {Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAdd, Dow
     }
   }
 
+  // 三个圆按钮：默认 32px（好点），靠紧一些；Element 默认给相邻按钮加 12px 左边距，和 gap 叠成 20px，去掉
   .file-card-action {
     flex-shrink: 0;
-    margin-left: 12px;
+    margin-left: 8px;
     display: flex;
-    gap: 8px;
+    gap: 6px;
+
+    .el-button + .el-button {
+      margin-left: 0;
+    }
   }
 }
 
 // 移动端对话框适配
-@media (max-width: 767px) {
-  :deep(.el-dialog) {
-    width: 92% !important;
-    margin: 5vh auto !important;
-  }
-}
 </style>

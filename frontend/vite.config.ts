@@ -22,6 +22,9 @@ function gitBuild(): string {
   }
 }
 
+// 开发预览时后端地址，默认本机；预览 PS5 上的数据：BACKEND=192.168.123.31:18888 npm run dev
+const backend = process.env.BACKEND || '127.0.0.1:18888'
+
 // https://vitejs.dev/config/
 export default defineConfig({
   define: {
@@ -51,11 +54,11 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:18888',
+        target: `http://${backend}`,
         changeOrigin: true
       },
       '/ws': {
-        target: 'ws://127.0.0.1:18888',
+        target: `ws://${backend}`,
         ws: true,
         changeOrigin: true,
         // 去掉 /ws 前缀，转发为 /api/v1/ws
@@ -63,7 +66,7 @@ export default defineConfig({
       },
       // 兼容直接访问 /api/v1/ws（部分场景可能未走 /ws 前缀）
       '/api/v1/ws': {
-        target: 'ws://127.0.0.1:18888',
+        target: `ws://${backend}`,
         ws: true,
         changeOrigin: true
       }

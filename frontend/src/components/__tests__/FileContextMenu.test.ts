@@ -73,14 +73,17 @@ describe('FileContextMenu', () => {
     wrapper.unmount()
   })
 
-  it('菜单外按下鼠标或按 Esc 时关闭，菜单内按下不关闭', async () => {
+  it('点菜单外（遮罩）或按 Esc 时关闭，点击不会落到下面的元素，菜单内按下不关闭', async () => {
     const wrapper = mountMenu()
     await nextTick()
 
     menuEl()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
 
-    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    // 菜单开着时盖着一层遮罩：点它只收起菜单
+    const mask = document.querySelector('.file-context-menu__mask') as HTMLElement
+    expect(mask).toBeTruthy()
+    mask.click()
     expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
 
     await wrapper.setProps({ modelValue: true })

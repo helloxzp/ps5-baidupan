@@ -1000,7 +1000,6 @@ watch(hasActiveTask, () => {
         />
       </div>
       <div class="header-left">
-        <h2 v-if="!isMobile">自动备份</h2>
         <el-tag v-if="managerStatus" :type="managerStatus.active_task_count > 0 ? 'success' : 'info'" size="large">
           {{ managerStatus.active_task_count }} 个任务进行中
         </el-tag>
@@ -1050,25 +1049,20 @@ watch(hasActiveTask, () => {
       </div>
       <div class="stat-card">
         <div class="stat-label">监听状态</div>
-        <div class="stat-value" :class="managerStatus.watcher_running ? 'success' : ''">
+        <div class="stat-value is-text" :class="managerStatus.watcher_running ? 'success' : ''">
           {{ managerStatus.watcher_running ? '运行中' : '已停止' }}
         </div>
       </div>
       <div class="stat-card">
         <div class="stat-label">加密状态</div>
-        <div class="stat-value" :class="managerStatus.encryption_enabled ? 'success' : ''">
+        <div class="stat-value is-text" :class="managerStatus.encryption_enabled ? 'success' : ''">
           {{ managerStatus.encryption_enabled ? '已启用' : '未启用' }}
         </div>
       </div>
     </div>
 
-    <!-- 加载状态 -->
-    <div v-if="loading" class="loading-container">
-      <el-icon :size="32" class="is-loading"><Loading /></el-icon>
-    </div>
-
-    <!-- 配置列表 -->
-    <div v-else class="config-container">
+    <!-- 配置列表：加载时和网盘管理一样盖遮罩，不整块换成转圈 -->
+    <div v-loading="loading" class="config-container">
       <el-empty
           v-if="displayedConfigs.length === 0"
           :description="ownerFilter === null ? '暂无备份配置，点击「新建配置」创建第一个备份任务' : '当前过滤条件下暂无备份配置'"
@@ -1547,7 +1541,7 @@ watch(hasActiveTask, () => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #f5f5f5;
+  background: white;
 }
 
 .toolbar {
@@ -1591,7 +1585,13 @@ watch(hasActiveTask, () => {
     border-radius: 8px;
     padding: 16px;
     text-align: center;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    border: 1px solid var(--el-border-color-lighter); // 平时细边框，悬停出阴影（同下载管理的任务卡片）
+    transition: all 0.3s;
+
+    &:hover {
+      box-shadow: var(--el-box-shadow-light);
+      transform: translateY(-2px);
+    }
 
     .stat-label {
       font-size: 12px;
@@ -1602,7 +1602,14 @@ watch(hasActiveTask, () => {
     .stat-value {
       font-size: 24px;
       font-weight: 600;
+      line-height: 32px; // 数字和文字两种卡片一样高
       color: #303133;
+
+      // 文字状态（已停止 / 未启用）比数字小，免得太抢眼
+      &.is-text {
+        font-size: 16px;
+        font-weight: 500;
+      }
 
       &.success {
         color: #67c23a;
@@ -1613,13 +1620,6 @@ watch(hasActiveTask, () => {
       }
     }
   }
-}
-
-.loading-container {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 48px;
 }
 
 .config-container {
@@ -2023,6 +2023,10 @@ watch(hasActiveTask, () => {
 
       .stat-value {
         font-size: 20px;
+
+        &.is-text {
+          font-size: 15px; // 文字状态在手机上也保持比数字小
+        }
       }
     }
   }

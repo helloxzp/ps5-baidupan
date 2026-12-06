@@ -13,7 +13,8 @@
         />
       </div>
       <div class="header-left">
-        <h2 v-if="!isMobile">分享同步</h2>
+        <!-- 左侧没有别的东西时才显示标题（顶栏已有页面名） -->
+        <h2 v-if="!isMobile && !authStore.hasMultipleAccounts">分享同步</h2>
         <AccountFilter
             v-if="authStore.hasMultipleAccounts && !isMobile"
             v-model="ownerFilter"
@@ -24,7 +25,9 @@
         />
       </div>
       <div class="header-right">
-        <el-button type="primary" :icon="Plus" @click="showTransferDialog = true">新增</el-button>
+        <!-- 手机上和其他页面一样用圆按钮 -->
+        <el-button v-if="isMobile" type="primary" :icon="Plus" circle title="新增" @click="showTransferDialog = true" />
+        <el-button v-else type="primary" :icon="Plus" @click="showTransferDialog = true">新增</el-button>
       </div>
     </div>
 
@@ -2646,7 +2649,7 @@ onUnmounted(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #f5f5f5;
+  background: white;
 }
 
 // 顶部工具栏（与转存管理等页面一致）
@@ -2665,7 +2668,7 @@ onUnmounted(() => {
 
     h2 {
       margin: 0;
-      font-size: 18px;
+      font-size: 16px;
       color: #333;
     }
   }

@@ -1,5 +1,12 @@
 <template>
   <Teleport to="body">
+    <!-- 透明遮罩：菜单开着时点别处只收起菜单，不会点到下面的东西 -->
+    <div
+        v-if="modelValue"
+        class="file-context-menu__mask"
+        @click="close"
+        @contextmenu.prevent="close"
+    />
     <div
         v-if="modelValue"
         ref="menuRef"
@@ -89,20 +96,12 @@ async function updatePosition() {
   position.value = { left, top }
 }
 
-function handlePointerDownOutside(event: Event) {
-  const target = event.target as Node | null
-  if (target && menuRef.value?.contains(target)) return
-  close()
-}
-
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') close()
 }
 
 function addListeners() {
-  // capture 阶段监听：即使目标元素阻止了冒泡，也能收起菜单
-  document.addEventListener('mousedown', handlePointerDownOutside, true)
-  document.addEventListener('touchstart', handlePointerDownOutside, true)
+  // 点菜单外面由遮罩处理（见模板）：按下就收起的话，松手时的点击会落到下面的元素上
   document.addEventListener('scroll', close, true)
   document.addEventListener('keydown', handleKeydown)
   window.addEventListener('resize', close)
@@ -110,8 +109,6 @@ function addListeners() {
 }
 
 function removeListeners() {
-  document.removeEventListener('mousedown', handlePointerDownOutside, true)
-  document.removeEventListener('touchstart', handlePointerDownOutside, true)
   document.removeEventListener('scroll', close, true)
   document.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('resize', close)
@@ -143,6 +140,12 @@ onBeforeUnmount(removeListeners)
 </script>
 
 <style scoped lang="scss">
+.file-context-menu__mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2999;
+}
+
 .file-context-menu {
   position: fixed;
   z-index: 3000;

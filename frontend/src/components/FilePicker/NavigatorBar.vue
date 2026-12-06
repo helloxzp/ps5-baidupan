@@ -511,7 +511,7 @@ watch(() => props.currentPath, () => {
   .navigator-bar {
     flex-wrap: wrap;
     gap: 8px;
-    padding: 12px 0;
+    padding: 12px 0 0; /* 底部不留：和下面文件列表的距离只由列表的 margin-top 决定，跟上方 gap 一样 8px */
   }
 
   .nav-buttons {
@@ -586,14 +586,46 @@ watch(() => props.currentPath, () => {
     width: 100%;
   }
 
+  /* 面包屑只占一行，不折行；太长时左右滑动，默认停在最右（当前目录）：
+     外层 rtl 让滚动起点在右边，里面再改回 ltr 保持正常顺序 */
+  .breadcrumb-overlay.is-mobile {
+    margin-top: 0;
+    padding: 0 4px;
+    min-height: 28px;
+    overflow-x: auto;
+    direction: rtl;
+    scrollbar-width: none;
+  }
+
+  .breadcrumb-overlay.is-mobile::-webkit-scrollbar {
+    display: none;
+  }
+
   .breadcrumb-overlay :deep(.el-breadcrumb) {
-    font-size: 12px;
+    font-size: 13px;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    direction: ltr;
+    margin-right: auto; /* rtl 下放得下时也靠左；放不下时 auto 边距为 0，不影响滚动起点 */
+  }
+
+  .breadcrumb-overlay :deep(.el-breadcrumb__item) {
+    float: none;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
   }
 
   /* 移动端面包屑项样式优化 */
   .crumb-item {
     padding: 4px 6px; /* 移动端增大点击区域 */
     margin: 0 2px;
+    display: inline-block;
+  }
+
+  .breadcrumb-overlay :deep(.el-breadcrumb__item:first-child .crumb-item) {
+    margin-left: -6px; /* 第一级文字和上面输入框左边对齐 */
   }
 
   .crumb-item:active {

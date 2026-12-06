@@ -12,7 +12,6 @@
         />
       </div>
       <div class="header-left">
-        <h2 v-if="!isMobile">下载管理</h2>
         <el-tag :type="activeCountType" size="large">
           {{ activeCount }} 个任务进行中
         </el-tag>
@@ -76,7 +75,7 @@
             <span v-if="!isMobile">{{ sortOrder === 'asc' ? '升序' : '降序' }}</span>
           </el-button>
         </div>
-        <el-button @click="refreshTasks" :circle="isMobile" aria-label="刷新" :title="isMobile ? '刷新' : undefined">
+        <el-button @click="manualRefresh" :circle="isMobile" aria-label="刷新" :title="isMobile ? '刷新' : undefined">
           <el-icon><Refresh/></el-icon>
           <span v-if="!isMobile">刷新</span>
         </el-button>
@@ -129,7 +128,7 @@
     </div>
 
     <!-- 下载任务列表 -->
-    <div class="task-container">
+    <div class="task-container" v-loading="manualRefreshing">
       <el-empty
           v-if="!loading && displayedItems.length === 0"
           :description="(ownerFilter === null && statusFilter === 'all') ? '暂无下载任务' : '当前过滤条件下暂无下载任务'"
@@ -180,6 +179,11 @@
               </div>
               <div class="task-path">
                 {{ item.type === 'folder' ? item.remote_root : item.remote_path }}
+                <span v-if="item.type === 'folder' ? item.local_root : item.local_path" class="task-local-path">
+                  <el-icon class="task-local-path__arrow"><Right /></el-icon>
+                  <span class="task-local-path__tag">本地</span>
+                  {{ item.type === 'folder' ? item.local_root : item.local_path }}
+                </span>
               </div>
             </div>
 
@@ -233,7 +237,7 @@
                   v-if="item.status === 'completed'"
                   size="small"
                   type="success"
-                  @click="openLocalFile(item.type === 'folder' ? (item.local_root || '') : (item.local_path || ''))"
+                  @click="openLocalFile(item.type === 'folder' ? (item.local_root || '') : (item.local_path || '').replace(/[\\/][^\\/]*$/, ''))"
               >
                 <el-icon>
                   <FolderOpened/>
@@ -483,11 +487,24 @@
         </el-button>
       </template>
     </el-dialog>
+    <!-- 打开文件夹：直接用本地文件页面 -->
+    <el-dialog
+        v-model="localFolderDialog.visible"
+        title="本地文件"
+        :width="isMobile ? '100%' : '90%'"
+        top="4vh"
+        destroy-on-close
+        class="local-folder-dialog"
+    >
+      <div class="local-folder-dialog__body">
+        <LocalFilesView :initial-dir="localFolderDialog.dir" />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import {ref, computed, onMounted, onUnmounted, nextTick, h} from 'vue'
+import {ref, reactive, computed, onMounted, onUnmounted, nextTick, h, defineAsyncComponent} from 'vue'
 import {ElMessage, ElMessageBox} from 'element-plus'
 import {
   getAllDownloadsMixed,
@@ -534,9 +551,10 @@ import {
   SortDown,
   Check,
   MoreFilled,
+  Right,
 } from '@element-plus/icons-vue'
 import {useRouter, useRoute} from 'vue-router'
-import {getOpenFolderCapability, openLocalFolder} from '@/api/system'
+const LocalFilesView = defineAsyncComponent(() => import('./LocalFilesView.vue'))
 import {useIsMobile} from '@/utils/responsive'
 import {createAdaptivePoller} from '@/utils/backendHealth'
 // 🔥 WebSocket 相关导入
@@ -855,6 +873,18 @@ function goToTransferTask(transferTaskId: string) {
 }
 
 // 刷新任务列表
+// 点刷新按钮：和网盘管理一样，按钮不转圈、列表区域盖加载遮罩。
+// 不复用 loading：refreshTasks 也被每秒的轮询调用，绑 loading 遮罩会一直闪。
+const manualRefreshing = ref(false)
+async function manualRefresh() {
+  manualRefreshing.value = true
+  try {
+    await refreshTasks()
+  } finally {
+    manualRefreshing.value = false
+  }
+}
+
 async function refreshTasks() {
   // 如果正在加载中，跳过本次请求，避免并发请求
   if (loading.value) {
@@ -1145,61 +1175,16 @@ async function handleBatchResume() {
   }
 }
 
-// 打开本地文件夹：后端运行在本机桌面系统、且浏览器在本机访问时直接唤起系统文件管理器
-// （文件会被选中）；否则（Docker / 远程访问等）弹窗展示路径供复制
-async function openLocalFile(path: string) {
+// 打开文件夹：弹出本地文件页面（同一个组件，同样的操作），定位到下载保存的位置。
+// 单文件任务打开它所在的文件夹
+const localFolderDialog = reactive({ visible: false, dir: '' })
+function openLocalFile(path: string) {
   if (!path) {
     ElMessage.warning('未找到本地保存路径')
     return
   }
-  const capability = await getOpenFolderCapability()
-  if (capability.supported) {
-    try {
-      await openLocalFolder(path)
-    } catch (error: any) {
-      ElMessage.error(error?.message || '打开文件夹失败')
-    }
-    return
-  }
-  await showLocalPath(path, capability.reason)
-}
-
-async function showLocalPath(path: string, reason?: string) {
-  try {
-    await ElMessageBox.confirm(
-        h('div', [
-          h('div', {style: 'word-break: break-all'}, path),
-          reason ? h('div', {style: 'margin-top: 8px; font-size: 12px; color: #909399'}, `无法直接打开：${reason}`) : null,
-        ]),
-        '文件位置',
-        {confirmButtonText: '复制路径', cancelButtonText: '关闭', type: 'info'},
-    )
-  } catch {
-    return
-  }
-  await copyText(path)
-}
-
-async function copyText(text: string) {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-    } else {
-      // 非安全上下文（局域网 http 访问）没有 Clipboard API，退回 execCommand
-      const textarea = document.createElement('textarea')
-      textarea.value = text
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      textarea.select()
-      const ok = document.execCommand('copy')
-      document.body.removeChild(textarea)
-      if (!ok) throw new Error('execCommand copy failed')
-    }
-    ElMessage.success('路径已复制')
-  } catch {
-    ElMessage.error('复制失败，请手动复制')
-  }
+  localFolderDialog.dir = path
+  localFolderDialog.visible = true
 }
 
 // 显示文件夹详情弹窗
@@ -1987,7 +1972,7 @@ onUnmounted(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #f5f5f5;
+  background: white;
 }
 
 .toolbar {
@@ -2123,6 +2108,29 @@ onUnmounted(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+}
+
+.task-local-path {
+  margin-left: 8px;
+  color: #606266;
+
+  &__arrow {
+    margin-right: 6px;
+    color: #c0c4cc;
+    vertical-align: -2px;
+  }
+
+  // 「本地」做成小标签，和前面的网盘路径分开
+  &__tag {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--el-color-success-light-9);
+    color: var(--el-color-success);
+    font-size: 11px;
+    line-height: 16px;
   }
 }
 
@@ -2311,27 +2319,66 @@ onUnmounted(() => {
     gap: 10px;
   }
 
-  .task-header {
+  // 操作按钮挪到卡片最底下、靠右：头部拆开（display: contents），按钮用 order 排到进度和统计后面
+  .task-card :deep(.el-card__body) {
+    display: flex;
     flex-direction: column;
-    gap: 12px;
+  }
+
+  .task-header {
+    display: contents;
+  }
+
+  .task-info {
+    margin-bottom: 12px;
   }
 
   .task-actions {
-    margin-left: 0;
+    order: 10;
+    margin: 12px 0 0;
     flex-wrap: wrap;
-  }
+    justify-content: flex-end;
 
-  .task-title {
-    flex-wrap: wrap;
-
-    .filename {
-      font-size: 14px;
-      max-width: 100%;
+    .el-button + .el-button {
+      margin-left: 0; // 间距由 gap 管
     }
   }
 
+  // 头部竖排时 align-items: flex-start 会让信息区按内容撑宽、超出卡片：占满一行，内容自己省略
+  .task-info {
+    width: 100%;
+  }
+
+  // 文件名太长时自己省略，状态标签始终完整显示
+  .task-title {
+    gap: 8px;
+
+    .filename {
+      font-size: 14px;
+      min-width: 0;
+    }
+
+    .el-tag {
+      flex-shrink: 0;
+    }
+  }
+
+  // 网盘路径、本地路径各占一行，各自省略
   .task-path {
     padding-left: 0;
+  }
+
+  // 本地路径单独一行，已经分得清，不要箭头和「本地」标签
+  .task-local-path__arrow,
+  .task-local-path__tag {
+    display: none;
+  }
+
+  .task-local-path {
+    display: block;
+    margin: 4px 0 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .task-stats {
@@ -2359,5 +2406,12 @@ onUnmounted(() => {
 .downloads-container.is-mobile {
   @include mt.mobile-toolbar;
   @include mt.mobile-status-filter;
+}
+.local-folder-dialog__body {
+  height: 78vh;
+}
+
+.is-mobile .local-folder-dialog__body {
+  height: calc(90vh - 90px); // 手机上是底部弹出的面板（最高 90%），减去标题栏和内边距
 }
 </style>

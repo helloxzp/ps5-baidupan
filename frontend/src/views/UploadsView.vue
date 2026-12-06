@@ -12,7 +12,6 @@
         />
       </div>
       <div class="header-left">
-        <h2 v-if="!isMobile">上传管理</h2>
         <el-tag :type="activeCountType" size="large">
           {{ activeCount }} 个任务进行中
         </el-tag>
@@ -26,7 +25,7 @@
         />
       </div>
       <div class="header-right">
-        <el-button @click="refreshTasks" :circle="isMobile" aria-label="刷新" :title="isMobile ? '刷新' : undefined">
+        <el-button @click="manualRefresh" :circle="isMobile" aria-label="刷新" :title="isMobile ? '刷新' : undefined">
           <el-icon><Refresh /></el-icon>
           <span v-if="!isMobile">刷新</span>
         </el-button>
@@ -63,7 +62,7 @@
     </div>
 
     <!-- 上传任务列表 -->
-    <div class="task-container">
+    <div class="task-container" v-loading="manualRefreshing">
       <el-empty v-if="!loading && displayedItems.length === 0" :description="ownerFilter === null ? '暂无上传任务' : '当前过滤条件下暂无上传任务'">
         <template #image>
           <el-icon :size="80" color="#909399"><Upload /></el-icon>
@@ -352,6 +351,18 @@ function getProgressStatus(status: UploadTaskStatus): 'success' | 'exception' | 
 }
 
 // 刷新任务列表
+// 点刷新按钮：和网盘管理一样，按钮不转圈、列表区域盖加载遮罩。
+// 不复用 loading：refreshTasks 也被每秒的轮询调用，绑 loading 遮罩会一直闪。
+const manualRefreshing = ref(false)
+async function manualRefresh() {
+  manualRefreshing.value = true
+  try {
+    await refreshTasks()
+  } finally {
+    manualRefreshing.value = false
+  }
+}
+
 async function refreshTasks() {
   // 如果正在加载中，跳过本次请求，避免并发请求
   if (loading.value) {
@@ -773,7 +784,7 @@ onUnmounted(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #f5f5f5;
+  background: white;
 }
 
 .toolbar {

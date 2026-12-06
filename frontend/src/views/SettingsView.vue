@@ -1,31 +1,6 @@
 <template>
   <div class="settings-container" :class="{ 'is-mobile': isMobile }">
-    <el-container>
-      <!-- 顶部标题 -->
-      <el-header height="60px" class="header">
-        <h2 v-if="!isMobile">系统设置</h2>
-        <div class="header-actions">
-          <template v-if="!isMobile">
-            <el-button @click="handleReset" :loading="resetting">
-              <el-icon><RefreshLeft /></el-icon>
-              恢复推荐配置
-            </el-button>
-            <el-button type="primary" @click="handleSave" :loading="saving">
-              <el-icon><Check /></el-icon>
-              保存设置
-            </el-button>
-          </template>
-          <template v-else>
-            <el-button circle @click="handleReset" :loading="resetting">
-              <el-icon><RefreshLeft /></el-icon>
-            </el-button>
-            <el-button type="primary" circle @click="handleSave" :loading="saving">
-              <el-icon><Check /></el-icon>
-            </el-button>
-          </template>
-        </div>
-      </el-header>
-
+    <el-container direction="vertical">
       <!-- 设置内容 -->
       <el-main>
         <div class="settings-layout">
@@ -1099,6 +1074,18 @@
           </div>
         </div>
       </el-main>
+
+      <!-- 底部固定操作栏（页面标题在顶栏，不再单独占一行） -->
+      <div class="settings-footer">
+        <el-button @click="handleReset" :loading="resetting">
+          <el-icon><RefreshLeft /></el-icon>
+          恢复推荐配置
+        </el-button>
+        <el-button type="primary" @click="handleSave" :loading="saving">
+          <el-icon><Check /></el-icon>
+          保存设置
+        </el-button>
+      </div>
     </el-container>
 
     <!-- 目录选择器 -->
@@ -2125,6 +2112,11 @@ function initSectionObserver() {
   const ids = navItems.map(n => n.id)
   sectionObserver = new IntersectionObserver(
       (entries) => {
+        // 还在最顶上：第一个分区（账号管理）比判定带短，判定带里先出现的是下一个分区，会错亮「资源配额」
+        if (root.scrollTop < 8) {
+          activeSection.value = ids[0]
+          return
+        }
         for (const entry of entries) {
           if (entry.isIntersecting) {
             activeSection.value = entry.target.id
@@ -2190,31 +2182,21 @@ onUnmounted(() => {
 .settings-container {
   width: 100%;
   height: 100%;
-  background: #f5f5f5;
+  background: white;
 }
 
 .el-container {
   height: 100%;
 }
 
-.header {
+.settings-footer {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 16px 20px;
+  border-top: 1px solid #e0e0e0;
   background: white;
-  border-bottom: 1px solid #e0e0e0;
-  padding: 0 20px;
-
-  h2 {
-    margin: 0;
-    font-size: 20px;
-    color: #333;
-  }
-
-  .header-actions {
-    display: flex;
-    gap: 10px;
-  }
 }
 
 .el-main {
@@ -2232,7 +2214,7 @@ onUnmounted(() => {
   min-width: 120px;
   background: white;
   border-right: 1px solid #e8e8e8;
-  padding: 16px 0;
+  padding: 0; // 第一项贴着顶部
   overflow-y: auto;
   position: sticky;
   top: 0;
@@ -2291,7 +2273,8 @@ onUnmounted(() => {
   scroll-behavior: smooth;
 }
 
-.setting-card {
+.setting-card,
+.budget-section-wrap { // 资源配额是独立组件包了一层，也要和其他卡片一样留下边距
   margin-bottom: 20px;
 
   .card-header {
@@ -2574,11 +2557,12 @@ onUnmounted(() => {
 // 移动端样式
 // =====================
 .is-mobile {
-  .header {
-    padding: 0 16px;
+  // 手机上两个按钮平分一行
+  .settings-footer {
+    padding: 12px;
 
-    h2 {
-      font-size: 16px;
+    .el-button {
+      flex: 1;
     }
   }
 
@@ -2590,7 +2574,8 @@ onUnmounted(() => {
     padding: 12px;
   }
 
-  .setting-card {
+  .setting-card,
+  .budget-section-wrap {
     margin-bottom: 12px;
 
     :deep(.el-card__body) {
@@ -2675,7 +2660,8 @@ onUnmounted(() => {
 
   // 29.3 时间选择器和数字输入框优化 - 全宽布局和触摸友好
   .el-time-picker,
-  :deep(.el-time-picker) {
+  :deep(.el-time-picker),
+  :deep(.el-date-editor.el-input) { // el-time-picker 实际渲染成 .el-date-editor，上面两个选不中
     width: 100% !important;
   }
 
@@ -2684,23 +2670,7 @@ onUnmounted(() => {
     width: 100% !important;
   }
 
-  // 增加触摸友好的控件大小
-  :deep(.el-input-number__decrease),
-  :deep(.el-input-number__increase) {
-    width: 40px;
-    height: 40px;
-  }
-
-  :deep(.el-input-number .el-input__inner) {
-    height: 40px;
-    line-height: 40px;
-  }
-
-  // 时间选择器触摸优化
-  :deep(.el-time-picker .el-input__inner) {
-    height: 40px;
-    line-height: 40px;
-  }
+  // 数字框 / 时间框不单独加高：和同页普通输入框一样 32px（加高到 40px 会让 ▲▼ 只剩一个）
 }
 
 // 代理运行状态指示器
@@ -2736,6 +2706,21 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+.system-action > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+/* 手机上说明文字长、控件被撑满宽：上下排，说明在上、控件在下占满一行 */
+@media (max-width: 767px) {
+  .system-action {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .system-action > :not(:first-child) {
+    width: 100% !important;
+  }
 }
 .system-action-title {
   font-weight: 500;

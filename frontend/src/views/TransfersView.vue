@@ -12,7 +12,6 @@
         />
       </div>
       <div class="header-left">
-        <h2 v-if="!isMobile">转存管理</h2>
         <el-tag :type="activeCountType" size="large">
           {{ activeCount }} 个任务进行中
         </el-tag>
@@ -35,7 +34,7 @@
             <el-icon><Download /></el-icon>
             分享直下
           </el-button>
-          <el-button @click="refreshTasks">
+          <el-button @click="manualRefresh">
             <el-icon><Refresh /></el-icon>
             刷新
           </el-button>
@@ -53,7 +52,7 @@
           <el-button type="success" circle aria-label="分享直下" title="分享直下" @click="showShareDirectDialog = true">
             <el-icon><Download /></el-icon>
           </el-button>
-          <el-button circle aria-label="刷新" title="刷新" @click="refreshTasks">
+          <el-button circle aria-label="刷新" title="刷新" @click="manualRefresh">
             <el-icon><Refresh /></el-icon>
           </el-button>
           <!-- 清除类操作收进带文字的「更多」菜单：手机上与桌面一样可清除已完成 / 失败任务 -->
@@ -79,7 +78,7 @@
     </div>
 
     <!-- 转存任务列表 -->
-    <div class="task-container">
+    <div class="task-container" v-loading="manualRefreshing">
       <el-empty
           v-if="!loading && displayedTasks.length === 0"
           :description="ownerFilter === null ? '暂无转存任务' : '当前过滤条件下暂无转存任务'"
@@ -383,6 +382,18 @@ function getProgressStatus(status: TransferStatus): 'success' | 'exception' | 'w
 }
 
 // 刷新任务列表
+// 点刷新按钮：和网盘管理一样，按钮不转圈、列表区域盖加载遮罩。
+// 不复用 loading：refreshTasks 也被每秒的轮询调用，绑 loading 遮罩会一直闪。
+const manualRefreshing = ref(false)
+async function manualRefresh() {
+  manualRefreshing.value = true
+  try {
+    await refreshTasks()
+  } finally {
+    manualRefreshing.value = false
+  }
+}
+
 async function refreshTasks() {
   if (loading.value) return
 
@@ -693,7 +704,7 @@ onUnmounted(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #f5f5f5;
+  background: white;
 }
 
 .toolbar {

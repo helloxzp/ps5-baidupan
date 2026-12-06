@@ -3,13 +3,15 @@
     <template #header>
       <div class="card-header">
         <el-icon :size="20" color="#409eff"><UserFilled /></el-icon>
-        <span>账号管理</span>
+        <span class="card-header__title">账号管理</span>
         <el-tag size="small" type="info" effect="plain" class="card-header__count">
           {{ authStore.accounts.length }} 个账号
         </el-tag>
         <div class="card-header__actions">
-          <el-button :icon="Refresh" :loading="refreshing" circle size="small" @click="refresh" />
-          <el-button type="primary" size="small" @click="addAccount">
+          <el-button :icon="Refresh" circle size="small" @click="refresh" />
+          <!-- 手机上宽度不够：只留「+」圆按钮，标题就不会被挤成两行 -->
+          <el-button v-if="isMobile" type="primary" :icon="Plus" circle size="small" title="添加账号" @click="addAccount" />
+          <el-button v-else type="primary" size="small" @click="addAccount">
             <el-icon><Plus /></el-icon>
             添加账号
           </el-button>
@@ -26,7 +28,7 @@
     </el-empty>
 
     <!-- 账号表格 -->
-    <el-table v-else :data="authStore.accounts" stripe row-key="uid" class="account-table">
+    <el-table v-else v-loading="refreshing" :data="authStore.accounts" stripe row-key="uid" class="account-table">
       <el-table-column label="账号" min-width="220">
         <template #default="{ row }">
           <div class="account-cell">
@@ -128,10 +130,12 @@ import { Plus, UserFilled, Refresh } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import type { AccountSummary } from '@/api/accounts'
 import VipAvatar from '@/components/VipAvatar.vue'
+import { useIsMobile } from '@/utils/responsive'
 import { vipLabel } from '@/utils/vip'
 
 const router = useRouter()
 const authStore = useAuthStore()
+const isMobile = useIsMobile()
 
 const refreshing = ref(false)
 const busyUid = ref<number | null>(null)
@@ -222,8 +226,13 @@ async function confirmDelete(row: AccountSummary) {
   gap: 8px;
 }
 
+.card-header__title {
+  white-space: nowrap;
+}
+
 .card-header__count {
   margin-left: 4px;
+  flex-shrink: 0;
 }
 
 .card-header__actions {

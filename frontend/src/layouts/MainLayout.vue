@@ -607,7 +607,8 @@ watch(
 
 .main-content {
   padding: 0;
-  background: #f5f5f5;
+  // 白底：页面还没加载出来 / 切换动画淡入时露出的是它。灰底的页面（下载、上传等）自己设背景
+  background: white;
   overflow: hidden;
   flex: 1;
   // 同上：允许内容区收缩到可用高度，由各页面在内部滚动

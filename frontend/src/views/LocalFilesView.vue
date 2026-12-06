@@ -8,7 +8,7 @@
         <el-radio-button value="all">系统目录</el-radio-button>
       </el-radio-group>
       <el-icon class="crumb-folder"><FolderOpened /></el-icon>
-      <el-breadcrumb separator="/">
+      <el-breadcrumb separator="/" :class="{ 'path-expanded': pathExpanded }">
         <el-breadcrumb-item :class="{ 'is-last': pathParts.length === 0 }">
           <span class="crumb-link" @click="navigateToDir('')">{{ mode === 'all' ? '根目录' : '下载目录' }}</span>
         </el-breadcrumb-item>
@@ -17,7 +17,11 @@
             :key="getPathUpTo(index)"
             :class="{ 'is-last': index === pathParts.length - 1 }"
         >
-          <span class="crumb-link" @click="navigateToDir(getPathUpTo(index))">{{ part }}</span>
+          <!-- 手机上路径只占一行；点当前这一级展开 / 收起完整路径 -->
+          <span
+              class="crumb-link"
+              @click="isMobile && index === pathParts.length - 1 ? (pathExpanded = !pathExpanded) : navigateToDir(getPathUpTo(index))"
+          >{{ part }}</span>
         </el-breadcrumb-item>
       </el-breadcrumb>
       </div>
@@ -269,13 +273,10 @@
 
       <!-- 移动端卡片视图 -->
       <div v-else class="mobile-file-list" v-loading="loading">
-        <div v-if="parentPath" class="mobile-file-card is-folder" @click="navigateToDir(parentPath)">
-          <div class="file-card-main">
-            <el-icon :size="36" class="file-card-icon" color="#909399"><Back /></el-icon>
-            <div class="file-card-info">
-              <div class="file-card-name">上一级</div>
-            </div>
-          </div>
+        <div v-if="parentPath" class="mobile-up-row" @click="navigateToDir(parentPath)">
+          <el-icon :size="16"><Back /></el-icon>
+          <span>上一级</span>
+          <span class="mobile-up-row__path">{{ parentPath }}</span>
         </div>
         <div
             v-for="item in fileList"
@@ -303,8 +304,8 @@
               <div class="file-card-meta">
                 <span v-if="item.entryType === 'file'">{{ formatFileSize(item.size) }}</span>
                 <span v-else class="dir-size" @click.stop="calcDirSize(item.path)">文件夹 · {{ dirSizeText(item.path) }}</span>
-                <span class="meta-divider">·</span>
-                <span>{{ formatTime(item.updatedAt) }}</span>
+                <!-- 时间靠右：大小长短不一时，时间也对得齐 -->
+                <span class="file-card-time">{{ formatTime(item.updatedAt) }}</span>
               </div>
             </div>
             <span v-if="extracting[item.path]" class="card-progress">{{ extractLabel(item) }}</span>
@@ -541,6 +542,8 @@ const loading = ref(false)
 const loadingMore = ref(false)
 const fileList = ref<FileEntry[]>([])
 const currentPath = ref('')
+const pathExpanded = ref(false)
+watch(currentPath, () => { pathExpanded.value = false })
 const rootPath = ref('')
 const currentPage = ref(0)
 const hasMore = ref(true)
@@ -556,6 +559,9 @@ const PATH_SEPARATOR_RE = /[\\/]/
 
 // ===== 下载目录 / 系统目录（整个文件系统），各自记住上次的位置 =====
 type Mode = 'downloads' | 'all'
+// 嵌在别的页面里（下载管理的「打开文件夹」弹窗）时传入要打开的目录：不改地址栏、不记位置
+const props = defineProps<{ initialDir?: string }>()
+const embedded = !!props.initialDir
 const route = useRoute()
 const router = useRouter()
 // 地址栏 ?mode=&dir= 优先（刷新页面原样恢复），没有再用上次记住的
@@ -607,7 +613,7 @@ async function openSavedPath(fromUrl = false) {
 }
 
 function switchMode(m: Mode) {
-  localStorage.setItem('localFiles.mode', m)
+  if (!embedded) localStorage.setItem('localFiles.mode', m)
   setScopeAll(m === 'all')
   rootPath.value = ''
   currentPath.value = ''
@@ -655,8 +661,10 @@ async function loadFiles(path: string, append: boolean = false, quiet = false): 
       }
       // 与桌面端 el-table 换数据后清空勾选一致（含切目录 / 刷新 / 排序）
       selectedFiles.value = []
-      localStorage.setItem(savedPathKey(), data.currentPath)
-      syncDirToUrl(data.currentPath)
+      if (!embedded) {
+        localStorage.setItem(savedPathKey(), data.currentPath)
+        syncDirToUrl(data.currentPath)
+      }
     }
 
     hasMore.value = data.hasMore
@@ -1386,8 +1394,24 @@ async function saveMode() {
   }
 }
 
+// 打开指定目录：在下载目录里就用下载目录模式，否则（用户选了别的保存位置）用系统目录模式
+async function openInitialDir(dir: string) {
+  for (const m of ['downloads', 'all'] as Mode[]) {
+    mode.value = m
+    setScopeAll(m === 'all')
+    rootPath.value = ''
+    currentPath.value = ''
+    await loadFiles('')
+    if (m === 'all' || dir === rootPath.value || dir.startsWith(rootPath.value.replace(/\/+$/, '') + '/')) {
+      if (dir !== currentPath.value) await loadFiles(dir)
+      return
+    }
+  }
+}
+
 onMounted(() => {
-  openSavedPath(true)
+  if (props.initialDir) openInitialDir(props.initialDir)
+  else openSavedPath(true)
   resumeRunningJobs()
   watchInstalls()
 })
@@ -1455,8 +1479,8 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
 /* 和旁边的按钮一样高、一样大的字 */
 .readonly-tag {
   margin-right: 4px;
-  height: 32px;
-  font-size: 14px;
+  height: 28px;
+  font-size: 13px;
 }
 
 .up-hint {
@@ -1910,6 +1934,91 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
     }
   }
 
+  // 第一行：「下载目录 / 系统目录」居中；第二行：路径（一行、超出省略）+ 右侧按钮。
+  // nav-left 用 display: contents，让切换、图标、路径直接和按钮排在同一个弹性容器里
+  .breadcrumb-bar {
+    column-gap: 8px;
+    row-gap: 10px;
+  }
+
+  .nav-left {
+    display: contents;
+  }
+
+  .mode-switch {
+    flex: 0 0 100%;
+    justify-content: center;
+  }
+
+  .crumb-folder {
+    margin-right: 0;
+  }
+
+  .nav-left :deep(.el-breadcrumb) {
+    flex: 1 1 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .nav-left :deep(.el-breadcrumb__item) {
+    min-width: 0;
+  }
+
+  .nav-left :deep(.el-breadcrumb__item:first-child) {
+    flex-shrink: 0;
+  }
+
+  .nav-left :deep(.el-breadcrumb__inner) {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .nav-left :deep(.el-breadcrumb__item .crumb-link) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  // 收起时只显示「根目录 / … / 当前文件夹」：中间几级藏起来，第一级的分隔符后面补一个「… /」
+  .nav-left .el-breadcrumb:not(.path-expanded) {
+    :deep(.el-breadcrumb__item:not(:first-child):not(.is-last)) {
+      display: none;
+    }
+
+    :deep(.el-breadcrumb__item:first-child:has(~ .el-breadcrumb__item:not(.is-last)) .el-breadcrumb__separator::after) {
+      content: '…\00a0\00a0\00a0/'; // 不换行空格，和其他分隔符一样宽
+      margin-left: 9px;
+    }
+  }
+
+  // 点当前这一级：路径占满整行、正常折行显示全部，按钮挪到下一行
+  .nav-left :deep(.el-breadcrumb.path-expanded) {
+    flex: 1 1 calc(100% - 28px); // 留出前面文件夹图标的位置
+    flex-wrap: wrap;
+    row-gap: 4px;
+
+    .el-breadcrumb__item {
+      flex-shrink: 0;
+      max-width: 100%;
+    }
+
+    .crumb-link {
+      white-space: normal;
+      word-break: break-all;
+      line-height: 1.5;
+    }
+  }
+
+  .toolbar-buttons-mobile {
+    margin-left: auto;
+
+    // 圆按钮之间只用 gap（同网盘管理）
+    .el-button + .el-button {
+      margin-left: 0;
+    }
+  }
+
   .breadcrumb-bar {
     padding: 12px 16px;
     flex-wrap: wrap;
@@ -1972,6 +2081,34 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   gap: 8px;
 }
 
+// 手机端「上一级」：比文件夹卡片矮的一条，同样的浅蓝灰底
+.mobile-up-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f4f7fc; // 同文件夹卡片的底色
+  color: var(--el-color-primary);
+  font-size: 14px;
+  cursor: pointer;
+
+  &:active {
+    background: #e8eef8;
+  }
+
+  &__path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+  }
+}
+
+// 按下反馈只在点卡片本身时出现：点卡片里的按钮 / 勾选框时卡片底色不变
 .mobile-file-card {
   display: flex;
   align-items: center;
@@ -1982,30 +2119,29 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   cursor: pointer;
   transition: all 0.2s;
 
-  &:active {
+  &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
     background: #f0f0f0;
-    transform: scale(0.98);
   }
 
   &.is-folder {
-    background: #fffbf0;
+    background: #f4f7fc; // 文件夹：很浅的蓝灰，和文件的浅灰稍有区别
 
-    &:active {
-      background: #fff3d9;
+    &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
+      background: #e8eef8;
     }
   }
 
   &.is-selected {
     background: var(--el-color-primary-light-9);
 
-    &:active {
+    &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
       background: var(--el-color-primary-light-8);
     }
 
     &.is-folder {
       background: var(--el-color-primary-light-9);
 
-      &:active {
+      &:active:not(:has(.el-button:active, .el-checkbox:active, .el-dropdown:active)) {
         background: var(--el-color-primary-light-8);
       }
     }
@@ -2044,6 +2180,12 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
     margin-bottom: 4px;
   }
 
+  .file-card-time {
+    margin-left: auto;
+    padding-left: 8px;
+    flex-shrink: 0;
+  }
+
   .file-card-meta {
     font-size: 12px;
     color: #909399;
@@ -2061,10 +2203,4 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   }
 }
 
-@media (max-width: 767px) {
-  :deep(.el-dialog) {
-    width: 92% !important;
-    margin: 5vh auto !important;
-  }
-}
 </style>

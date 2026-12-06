@@ -655,7 +655,7 @@ defineExpose({ refresh: refreshSnapshot })
     <!-- 标题 + 全局只读提示 -->
     <div class="panel-header">
       <h3>多账号资源配额</h3>
-      <el-button :icon="Refresh" :loading="budgetStore.loading" @click="refreshSnapshot">
+      <el-button :icon="Refresh" @click="refreshSnapshot">
         刷新
       </el-button>
     </div>
@@ -761,17 +761,19 @@ defineExpose({ refresh: refreshSnapshot })
             title="当前只有一个账号，无需按权重分配——该账号会直接使用其 VIP 等级对应的线程上限。登录第 2 个账号后，权重设置才会出现并生效。"
         />
 
-        <el-form-item>
-          <el-button
-              type="primary"
-              :loading="machineSaving"
-              :disabled="authStore.readonlyMode"
-              @click="saveMachineConfig"
-          >
-            保存机器配额
-          </el-button>
-        </el-form-item>
       </el-form>
+
+      <!-- 同下面两张卡片：保存按钮放右下角 -->
+      <div class="card-actions">
+        <el-button
+            type="primary"
+            :loading="machineSaving"
+            :disabled="authStore.readonlyMode"
+            @click="saveMachineConfig"
+        >
+          保存机器配额
+        </el-button>
+      </div>
     </el-card>
 
     <!-- ========================= Section 2：VIP 推荐配置表 ========================= -->
@@ -1078,7 +1080,6 @@ defineExpose({ refresh: refreshSnapshot })
             <el-button
                 v-if="accountForms[ui.account.uid]"
                 type="primary"
-                size="small"
                 :loading="accountForms[ui.account.uid].saving"
                 :disabled="authStore.readonlyMode || downloadOverCap(ui.account.uid) || uploadOverCap(ui.account.uid)"
                 @click="saveAccountCustomConfig(ui.account.uid)"
@@ -1187,7 +1188,9 @@ defineExpose({ refresh: refreshSnapshot })
 .account-id {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap; // 窄屏放不下时标签换到下一行，不超出卡片
+  gap: 4px 8px;
+  min-width: 0;
 
   .account-name {
     font-weight: 500;

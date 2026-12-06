@@ -1,12 +1,13 @@
 <template>
-  <el-dialog
+  <!-- 手机上从底部弹出（同分享弹窗），电脑上居中对话框 -->
+  <component
+      :is="isMobile ? ElDrawer : ElDialog"
       v-model="visible"
       :title="title"
-      :width="isMobile ? '95%' : '800px'"
+      v-bind="isMobile ? { direction: 'btt', size: '90%', class: 'is-mobile file-picker-drawer' } : { width: '800px' }"
       :close-on-click-modal="false"
       @open="handleOpen"
       @close="handleClose"
-      :class="{ 'is-mobile': isMobile }"
   >
     <!-- 导航栏 -->
     <NavigatorBar
@@ -60,6 +61,27 @@
       </el-button>
     </div>
 
+    <!-- 下载到哪：属于内容，不放底部；右边是「设为默认」 -->
+    <div v-if="mode === 'download'" class="download-target">
+        <!-- 可写状态直接跟在路径右边；uid:gid 对用户没意义，只放在悬停提示里备查 -->
+        <div class="download-path">
+          <span class="label">下载到:</span>
+          <span class="path" :title="currentDownloadPath">{{ currentDownloadPath || '请选择目录' }}</span>
+          <el-tag
+              v-if="store.permissionInfo"
+              :type="store.permissionInfo.canWrite ? 'success' : 'danger'"
+              size="small"
+              class="perm-tag"
+              :title="`目录所属 ${store.permissionInfo.dirOwner}:${store.permissionInfo.dirGroup}，程序用户 ${store.permissionInfo.processUser}:${store.permissionInfo.processGroup}`"
+          >
+            {{ store.permissionInfo.canWrite ? '可写入' : '无写权限，下载可能失败' }}
+          </el-tag>
+        </div>
+      <el-checkbox v-model="setAsDefault" class="set-default-checkbox">
+        设为默认下载目录
+      </el-checkbox>
+    </div>
+
     <!-- 底部操作栏 -->
     <template #footer>
       <div class="footer-bar">
@@ -92,7 +114,6 @@
                 <el-select
                     v-model="uploadConflictStrategy"
                     placeholder="选择策略"
-                    size="small"
                     style="width: 140px"
                 >
                   <el-option label="智能去重" value="smart_dedup" />
@@ -137,44 +158,12 @@
         <!-- 下载模式 -->
         <template v-else>
           <div class="download-info">
-            <div class="download-path">
-              <span class="label">下载到:</span>
-              <span class="path" :title="currentDownloadPath">{{ currentDownloadPath || '请选择目录' }}</span>
-            </div>
-            <div v-if="store.permissionInfo" class="permission-info">
-              <div class="permission-row">
-                <span class="perm-label">目录所属:</span>
-                <span class="perm-value">{{ store.permissionInfo.dirOwner }}:{{ store.permissionInfo.dirGroup }}</span>
-              </div>
-              <div class="permission-row">
-                <span class="perm-label">程序用户:</span>
-                <span class="perm-value">{{ store.permissionInfo.processUser }}:{{ store.permissionInfo.processGroup }}</span>
-              </div>
-              <el-tag
-                  v-if="!store.permissionInfo.canWrite"
-                  type="danger"
-                  class="perm-warning"
-              >
-                程序无写权限，下载可能失败
-              </el-tag>
-              <el-tag
-                  v-else
-                  type="success"
-                  class="perm-ok"
-              >
-                可写入
-              </el-tag>
-            </div>
-            <div class="download-options">
-              <el-checkbox v-model="setAsDefault" class="set-default-checkbox">
-                设为默认下载目录
-              </el-checkbox>
+            <div v-if="showConflictStrategy" class="download-options">
               <div v-if="showConflictStrategy" class="conflict-strategy-inline">
                 <span class="label">冲突策略:</span>
                 <el-select
                     v-model="conflictStrategy"
                     placeholder="选择策略"
-                    size="small"
                     style="width: 140px"
                 >
                   <el-option label="覆盖" value="overwrite" />
@@ -203,11 +192,12 @@
         </template>
       </div>
     </template>
-  </el-dialog>
+  </component>
 </template>
 
 <script setup lang="ts">
 import { computed, watch, ref } from 'vue'
+import { ElDialog, ElDrawer } from 'element-plus'
 import { useFilePickerStore } from '@/stores/filepicker'
 import { useIsMobile } from '@/utils/responsive'
 import type { FileEntry } from '@/api/filesystem'
@@ -487,17 +477,19 @@ watch(() => props.selectType, () => {
 
 <style scoped>
 .content-area {
-  height: 400px;
+  height: 320px;
   overflow-y: auto;
   border: 1px solid var(--el-border-color);
   border-radius: 4px;
-  margin-top: 12px;
+  margin: 12px 0 12px; /* 和下面「下载到」那块拉开一点 */
 }
 
-/* 移动端内容区域自适应高度 */
+/* 手机抽屉里：文件列表占满剩下的高度（抽屉 90% 高，减去导航栏和底部信息） */
 .is-mobile .content-area {
-  height: 50vh;
-  max-height: 60vh;
+  flex: 1;
+  height: auto;
+  min-height: 120px;
+  margin-top: 8px;
 }
 
 .load-more {
@@ -508,7 +500,7 @@ watch(() => props.selectType, () => {
 .footer-bar {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-end; /* 左边信息多行时，按钮贴底部右侧 */
   width: 100%;
 }
 
@@ -546,6 +538,8 @@ watch(() => props.selectType, () => {
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -554,7 +548,9 @@ watch(() => props.selectType, () => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 450px;
+  flex: 1;
+  min-width: 0;
+  margin-right: 16px;
 }
 
 .download-path {
@@ -582,55 +578,30 @@ watch(() => props.selectType, () => {
   gap: 8px;
 }
 
-.set-default-checkbox {
-  font-size: 13px;
-}
-
-.permission-info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 0;
-  font-size: 13px;
-}
-
-.permission-row {
+.download-target {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 16px;
+  margin-bottom: 18px; /* 内容到底部按钮约 34px，和分享弹窗一样 */
 }
 
-.perm-label {
-  color: var(--el-text-color-secondary);
+.download-target .download-path {
+  flex: 1;
+  min-width: 0;
+}
+
+.set-default-checkbox {
   flex-shrink: 0;
-  min-width: 60px;
+  height: auto;
+  margin: 0;
 }
 
-.perm-value {
-  color: var(--el-text-color-regular);
-}
-
-.perm-warning {
-  margin-top: 4px;
-}
-
-.perm-ok {
-  margin-top: 4px;
-}
-
-/* 和右边的按钮一样高、一样大的字 */
-.perm-ok,
-.perm-warning {
-  height: 32px;
-  font-size: 14px;
-  align-self: flex-start; /* 宽度跟着文字走，不撑满一行 */
-}
-
+/* 和右边按钮一样高（32px）、一样大的字 */
 .conflict-strategy-inline {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .conflict-strategy-inline .label {
@@ -641,6 +612,28 @@ watch(() => props.selectType, () => {
 /* =====================
    移动端样式适配
    ===================== */
+/* 底部抽屉：标题栏和分享弹窗一样，下面一条细线；内容和底部留同样的边距 */
+:global(.file-picker-drawer .el-drawer__header) {
+  margin-bottom: 0;
+  padding: 16px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+:global(.file-picker-drawer .el-drawer__body) {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 16px 0;
+  overflow: hidden;
+}
+
+:global(.file-picker-drawer .el-drawer__footer) {
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+.perm-tag {
+  flex-shrink: 0;
+}
+
 @media (max-width: 767px) {
   .footer-bar {
     flex-direction: column;
@@ -650,19 +643,32 @@ watch(() => props.selectType, () => {
 
   .download-info {
     max-width: 100%;
+    margin-right: 0;
   }
 
+  /* 「下载到 路径 [可写入]」一行（路径长了省略），勾选框在下一行 */
+  .download-target {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .download-path {
+    font-size: 13px;
+  }
+
+  /* 按钮排一行平分宽度，主按钮在最右 */
   .actions {
     width: 100%;
-    flex-direction: column;
-    gap: 8px; /* 确保按钮间距一致 */
-    display: flex; /* 确保是 flex 容器 */
-    align-items: stretch; /* 按钮拉伸到全宽 */
+    display: flex;
+    gap: 8px;
 
     .el-button {
-      width: 100%;
-      margin: 0; /* 移除可能的 margin */
-      flex-shrink: 0; /* 防止按钮被压缩 */
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+      padding: 0 8px;
     }
   }
 
@@ -671,15 +677,6 @@ watch(() => props.selectType, () => {
     text-align: center;
   }
 
-  .download-path {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-  }
 
-  .download-path .path {
-    word-break: break-all;
-    white-space: normal;
-  }
 }
 </style>
