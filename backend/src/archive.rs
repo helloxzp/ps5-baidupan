@@ -119,7 +119,8 @@ impl Progress {
 }
 
 /// 解压 `archive`，返回新建的目标文件夹。
-pub fn extract(archive: &Path, password: Option<&str>, p: &Progress) -> Result<PathBuf, Error> {
+/// 解压到 `into` 指定的 (目录, 文件夹名)，不指定就解到压缩包旁边的同名文件夹；重名时自动加 " (2)"…
+pub fn extract(archive: &Path, into: Option<(&Path, &str)>, password: Option<&str>, p: &Progress) -> Result<PathBuf, Error> {
     let kind = detect(archive).ok_or(Error::Unsupported)?;
     if kind == Kind::Rar && is_later_rar_volume(archive) {
         return Err(Error::NotFirstVolume);
@@ -130,7 +131,10 @@ pub fn extract(archive: &Path, password: Option<&str>, p: &Progress) -> Result<P
             return Err(Error::MissingVolumes(missing.join("、")));
         }
     }
-    let dest = unique_dest(archive);
+    let dest = match into {
+        Some((dir, name)) => unique_in(dir, name),
+        None => unique_dest(archive),
+    };
     fs::create_dir(&dest)?;
     *p.dest.lock().unwrap() = Some(dest.clone());
     let result = match kind {
@@ -201,7 +205,11 @@ fn rar_parts(first: &Path) -> Option<(String, usize, std::collections::BTreeSet<
 
 /// 压缩包旁边的同名文件夹：去掉 .zip / .7z(.001) / (.part1).rar，已存在则加 " (2)"…
 fn unique_dest(archive: &Path) -> PathBuf {
-    let parent = archive.parent().unwrap_or(Path::new("."));
+    unique_in(archive.parent().unwrap_or(Path::new(".")), &folder_name(archive))
+}
+
+/// 默认的解压文件夹名：压缩包名去掉 .zip / .7z(.001) / (.part1).rar
+pub fn folder_name(archive: &Path) -> String {
     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let lower = name.to_lowercase();
     let mut stem_len = name.len();
@@ -216,13 +224,21 @@ fn unique_dest(archive: &Path) -> PathBuf {
             stem_len = s.len();
         }
     }
-    let stem = match name[..stem_len].trim() {
+    match name[..stem_len].trim() {
+        "" => "解压".to_string(),
+        s => s.to_string(),
+    }
+}
+
+/// `parent` 里不重名的文件夹：`stem` 已有同名文件或文件夹时依次试 "stem (2)"、"stem (3)"…
+fn unique_in(parent: &Path, stem: &str) -> PathBuf {
+    let stem = match stem.trim() {
         "" => "解压",
         s => s,
     };
     let mut dest = parent.join(stem);
     let mut i = 2;
-    while dest.exists() {
+    while dest.symlink_metadata().is_ok() {
         dest = parent.join(format!("{stem} ({i})"));
         i += 1;
     }
@@ -773,7 +789,7 @@ mod tests {
         w.write_all(&big).unwrap();
         w.finish().unwrap();
         let p = Progress::default();
-        let dest = extract(&src, None, &p).unwrap();
+        let dest = extract(&src, None, None, &p).unwrap();
         for i in 0..300 {
             assert_eq!(fs::read_to_string(dest.join(format!("d{}/f{i}.txt", i % 7))).unwrap(), format!("file {i}"));
         }
@@ -792,7 +808,7 @@ mod tests {
         let src = dir.join("version.rar");
         fs::copy(&sample, &src).unwrap();
         let p = Progress::default();
-        let dest = extract(&src, None, &p).unwrap();
+        let dest = extract(&src, None, None, &p).unwrap();
         let got = fs::read_to_string(dest.join("VERSION")).unwrap();
         assert_eq!(got.trim(), "unrar-0.4.0");
         assert_eq!(p.bytes(), got.len() as u64);
@@ -818,6 +834,9 @@ mod tests {
         assert_eq!(unique_dest(&t.join("a.ZIP")), t.join("a"));
         fs::create_dir(t.join("a")).unwrap();
         assert_eq!(unique_dest(&t.join("a.zip")), t.join("a (2)"));
+        fs::write(t.join("b"), "").unwrap(); // 同名文件也要避开
+        assert_eq!(unique_in(&t, "b"), t.join("b (2)"));
+        assert_eq!(unique_in(&t, " "), t.join("解压"));
         fs::remove_dir_all(&t).unwrap();
         assert_eq!(zip_name(&[0xD6, 0xD0, 0xCE, 0xC4]), "中文");
     }

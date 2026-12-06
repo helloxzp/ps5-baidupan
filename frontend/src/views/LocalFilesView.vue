@@ -453,6 +453,36 @@
         @confirm="(p: string) => (zipForm.dir = p)"
     />
 
+    <!-- 解压 -->
+    <el-dialog v-model="extractForm.visible" title="解压" :width="isMobile ? '95%' : '520px'">
+      <el-form label-width="80px" @submit.prevent>
+        <el-form-item label="压缩包">
+          <span class="hash-name" :title="extractForm.path">{{ baseName(extractForm.path) }}</span>
+        </el-form-item>
+        <el-form-item label="解压到">
+          <el-input v-model="extractForm.dir">
+            <template #append><el-button @click="extractForm.picking = true">选择</el-button></template>
+          </el-input>
+        </el-form-item>
+        <el-form-item label="文件夹名">
+          <el-input v-model="extractForm.folder" />
+        </el-form-item>
+        <div class="attr-muted">内容解到「解压到」下的这个新文件夹里；已有同名文件或文件夹时自动改成「名字 (2)」，不会覆盖</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="extractForm.visible = false">取消</el-button>
+        <el-button type="primary" :disabled="!extractForm.dir.trim() || !extractForm.folder.trim()" @click="submitExtract">开始解压</el-button>
+      </template>
+    </el-dialog>
+    <FilePickerModal
+        v-model="extractForm.picking"
+        mode="select-directory"
+        select-type="directory"
+        title="选择解压位置"
+        :initial-path="extractForm.dir"
+        @confirm="(p: string) => (extractForm.dir = p)"
+    />
+
     <!-- 校验 -->
     <el-dialog v-model="hashView.visible" :title="`${hashView.algo.toUpperCase()} 校验`" :width="isMobile ? '95%' : '520px'" @closed="onHashClosed">
       <div class="hash-name" :title="hashView.name">{{ hashView.name }}</div>
@@ -853,7 +883,28 @@ function toggleTasks() {
 }
 const baseName = (p: string) => p.split(PATH_SEPARATOR_RE).pop() || p
 
-async function handleExtract(row: FileEntry, password?: string) {
+// 解压弹窗：默认解到压缩包所在目录、和压缩包同名的文件夹；当前目录里已有同名的先在界面上避开（后端也会再避一次）
+const extractForm = reactive({ visible: false, picking: false, path: '', dir: '', folder: '' })
+// 每个压缩包这次选的位置，要密码重试时沿用
+const extractTargets: Record<string, { dir: string; folder: string }> = {}
+
+function defaultFolderName(name: string): string {
+  let stem = name.replace(/\.(7z\.001|zip|7z|rar)$/i, '').replace(/\.part\d+$/i, '').trim()
+  if (!stem) stem = '解压'
+  const taken = new Set(fileList.value.map(f => f.name))
+  let folder = stem
+  for (let i = 2; taken.has(folder); i++) folder = `${stem} (${i})`
+  return folder
+}
+
+async function submitExtract() {
+  const target = { dir: extractForm.dir.trim(), folder: extractForm.folder.trim() }
+  extractTargets[extractForm.path] = target
+  extractForm.visible = false
+  await startExtractJob(extractForm.path, undefined, target)
+}
+
+async function handleExtract(row: FileEntry) {
   const running = extracting[row.path]
   if (running) {
     try {
@@ -864,10 +915,15 @@ async function handleExtract(row: FileEntry, password?: string) {
     } catch { /* 继续解压 */ }
     return
   }
+  const dir = row.path.replace(/\/[^/]*$/, '') || '/'
+  Object.assign(extractForm, { visible: true, path: row.path, dir, folder: defaultFolderName(row.name) })
+}
+
+async function startExtractJob(path: string, password: string | undefined, target?: { dir: string; folder: string }) {
   try {
-    const id = await startExtract(row.path, password)
-    extracting[row.path] = {
-      id, archive: row.path, status: 'running', dest: null, error: null, error_code: null, done_bytes: 0, total_bytes: 0,
+    const id = await startExtract(path, password, target?.dir, target?.folder)
+    extracting[path] = {
+      id, archive: path, status: 'running', dest: null, error: null, error_code: null, done_bytes: 0, total_bytes: 0,
     }
     pollTimer ??= setInterval(pollJobs, 1000)
   } catch (error: any) {
@@ -912,7 +968,7 @@ async function finishJob(path: string, job: ArchiveJob) {
           `解压 ${name}`,
           { confirmButtonText: '解压', cancelButtonText: '取消', inputType: 'password' },
       )
-      await handleExtract({ path, name } as FileEntry, value)
+      await startExtractJob(path, value, extractTargets[path])
     } catch { /* 不解压了 */ }
   } else {
     ElMessage.error(job.error || '解压失败')

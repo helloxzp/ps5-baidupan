@@ -43,6 +43,12 @@ pub struct ExtractRequest {
     path: String,
     #[serde(default)]
     password: Option<String>,
+    /// 解压到哪个目录（不填 = 压缩包所在目录）
+    #[serde(default)]
+    dest_dir: Option<String>,
+    /// 解压出的文件夹名（不填 = 压缩包名去掉扩展名）；重名时自动加 " (2)"
+    #[serde(default)]
+    folder: Option<String>,
 }
 
 pub async fn start_extract(
@@ -54,8 +60,19 @@ pub async fn start_extract(
         Some(p) if p.is_file() => p,
         _ => return Json(ApiResponse::error(400, "文件不存在或不在下载目录内".to_string())),
     };
-    if !path.parent().is_some_and(|d| crate::server::handlers::local_files::writable(d, false, scope.all)) {
+    let dir = match req.dest_dir.as_deref().filter(|d| !d.trim().is_empty()) {
+        Some(d) => match crate::server::handlers::local_files::resolve(&state, d, scope.all).await {
+            Some(p) if p.is_dir() => p,
+            _ => return Json(ApiResponse::error(400, "解压位置不存在或不在下载目录内".to_string())),
+        },
+        None => path.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
+    };
+    if !crate::server::handlers::local_files::writable(&dir, false, scope.all) {
         return Json(ApiResponse::error(403, crate::server::handlers::local_files::READ_ONLY.to_string()));
+    }
+    let folder = req.folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).unwrap_or_else(|| archive::folder_name(&path));
+    if folder.contains('/') || folder.contains('\\') || folder == "." || folder == ".." {
+        return Json(ApiResponse::error(400, "文件夹名不能含 / 或 \\".to_string()));
     }
     if archive::detect(&path).is_none() {
         return Json(ApiResponse::error(400, archive::Error::Unsupported.to_string()));
@@ -87,7 +104,7 @@ pub async fn start_extract(
     let password = req.password.filter(|p| !p.is_empty());
     tokio::task::spawn_blocking(move || {
         // 不提优先级（不要 nice -20）：-20 下的大量磁盘读写两次赶上 PS5 死机，而解压主线程只用 ~20% CPU，提了也不快。
-        let result = archive::extract(&path, password.as_deref(), &progress);
+        let result = archive::extract(&path, Some((&dir, &folder)), password.as_deref(), &progress);
         let mut jobs = JOBS.lock().unwrap();
         let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else { return };
         match result {

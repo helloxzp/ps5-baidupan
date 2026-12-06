@@ -89,8 +89,9 @@ export function isArchiveName(name: string): boolean {
     return /\.(zip|7z|7z\.001|rar)$/.test(n)
 }
 
-export async function startExtract(path: string, password?: string): Promise<string> {
-    const response = await apiClient.post<ApiResponse<string>>('/archive/extract', { path, password })
+/** destDir 不填 = 压缩包所在目录；folder 不填 = 压缩包名去掉扩展名；重名时后端自动加 " (2)" */
+export async function startExtract(path: string, password?: string, destDir?: string, folder?: string): Promise<string> {
+    const response = await apiClient.post<ApiResponse<string>>('/archive/extract', { path, password, dest_dir: destDir, folder })
     if (response.data.code !== 0 || !response.data.data) {
         throw new Error(response.data.message || '解压失败')
     }
