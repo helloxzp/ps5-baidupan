@@ -142,3 +142,8 @@ $header-control: 28px;
 .el-button.is-circle.is-loading > span {
   display: none;
 }
+
+// 加载遮罩盖在空表格上时，转圈会和「暂无数据」叠在一起：加载期间先藏掉空状态文字
+.el-loading-parent--relative .el-table__empty-text {
+  visibility: hidden;
+}

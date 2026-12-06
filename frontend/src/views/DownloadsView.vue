@@ -2408,7 +2408,7 @@ onUnmounted(() => {
   @include mt.mobile-status-filter;
 }
 .local-folder-dialog__body {
-  height: 78vh;
+  height: min(640px, 70vh);
 }
 
 .is-mobile .local-folder-dialog__body {
