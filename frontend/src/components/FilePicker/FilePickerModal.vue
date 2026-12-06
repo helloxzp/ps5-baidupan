@@ -153,7 +153,6 @@
               <el-tag
                   v-if="!store.permissionInfo.canWrite"
                   type="danger"
-                  size="small"
                   class="perm-warning"
               >
                 程序无写权限，下载可能失败
@@ -161,7 +160,6 @@
               <el-tag
                   v-else
                   type="success"
-                  size="small"
                   class="perm-ok"
               >
                 可写入
@@ -618,6 +616,14 @@ watch(() => props.selectType, () => {
 
 .perm-ok {
   margin-top: 4px;
+}
+
+/* 和右边的按钮一样高、一样大的字 */
+.perm-ok,
+.perm-warning {
+  height: 32px;
+  font-size: 14px;
+  align-self: flex-start; /* 宽度跟着文字走，不撑满一行 */
 }
 
 .conflict-strategy-inline {

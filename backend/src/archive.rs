@@ -5,7 +5,7 @@
 //! 文件夹以外（`..`、绝对路径、经由符号链接的目录都会被拒绝）。
 
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -158,9 +158,19 @@ pub fn extract(archive: &Path, password: Option<&str>, p: &Progress) -> Result<P
     match result {
         Ok(()) => Ok(dest),
         Err(e) => {
-            let _ = fs::remove_dir_all(&dest);
+            discard(&dest);
             Err(e)
         }
+    }
+}
+
+/// 删掉解了一半的文件夹（后台删，取消不用等）
+fn discard(dest: &Path) {
+    if crate::server::handlers::local_files::delete_in_background(dest).is_err() {
+        let dest = dest.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = fs::remove_dir_all(dest);
+        });
     }
 }
 
@@ -257,6 +267,91 @@ fn safe_join(dest: &Path, name: &str) -> Result<PathBuf, Error> {
     Ok(out)
 }
 
+/// 小于这个大小的文件先整个解到内存，交给写盘线程去建
+const SMALL_FILE: u64 = 1 << 20;
+
+/// PS5 上建一个文件要等好几毫秒（文件系统同步写元数据），几万个小文件一个一个建只有每秒几 MB。
+/// `run` 里通过 `Files::put` 交出的文件，小的交给 2 个写盘线程，大的当场边解边写。
+/// 只用 2 个：PS5 建文件基本是排队的，8 个线程只快约 1.5 倍，还曾和 nice -20 一起把主机卡死。
+fn with_writers(run: impl FnOnce(&mut Files) -> Result<(), Error>) -> Result<(), Error> {
+    const WRITERS: usize = 2;
+    let failed: Mutex<Option<io::Error>> = Mutex::new(None);
+    let t0 = std::time::Instant::now();
+    let result = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Vec<u8>)>(32);
+        let rx = std::sync::Arc::new(Mutex::new(rx));
+        for _ in 0..WRITERS {
+            let rx = rx.clone();
+            let failed = &failed;
+            s.spawn(move || loop {
+                let Ok((path, data)) = rx.lock().unwrap().recv() else { return };
+                if let Err(e) = fs::write(&path, &data) {
+                    failed.lock().unwrap().get_or_insert(e);
+                }
+            });
+        }
+        let mut files = Files { tx, last_parent: None, files: 0, blocked_us: 0 };
+        let r = run(&mut files);
+        tracing::info!(
+            "zip/7z: {} 个小文件交给写盘线程, 用时 {} ms, 其中主线程等写盘 {} ms",
+            files.files,
+            t0.elapsed().as_millis(),
+            files.blocked_us / 1000
+        );
+        r
+    });
+    result?;
+    failed.into_inner().unwrap().map_or(Ok(()), |e| Err(e.into()))
+}
+
+struct Files {
+    tx: std::sync::mpsc::SyncSender<(PathBuf, Vec<u8>)>,
+    /// 上一个已经建好、检查过的父目录：同一目录下的文件不再重复检查
+    last_parent: Option<PathBuf>,
+    files: u64,
+    blocked_us: u64,
+}
+
+impl Files {
+    /// 解出 `out`：`size` 是压缩包里登记的大小
+    fn put(&mut self, r: &mut dyn Read, size: u64, dest_real: &Path, out: PathBuf, p: &Progress) -> Result<(), Error> {
+        self.prepare(dest_real, &out)?;
+        if size > SMALL_FILE {
+            return write_file(r, &out, p);
+        }
+        let mut data = Vec::with_capacity(size as usize);
+        r.take(SMALL_FILE + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > size {
+            return Err(size_mismatch(&out));
+        }
+        self.send(out, data, p)
+    }
+
+    /// 建好 `out` 的父目录（同一目录只检查一次）
+    fn prepare(&mut self, dest_real: &Path, out: &Path) -> Result<(), Error> {
+        let parent = out.parent().unwrap_or(dest_real);
+        if self.last_parent.as_deref() != Some(parent) {
+            prepare_parent(dest_real, out)?;
+            self.last_parent = Some(parent.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// 解好的小文件交给写盘线程
+    fn send(&mut self, out: PathBuf, data: Vec<u8>, p: &Progress) -> Result<(), Error> {
+        p.add(data.len() as u64);
+        self.files += 1;
+        let t = std::time::Instant::now();
+        let r = self.tx.send((out, data)).map_err(|_| Error::Other("写盘线程已退出".into()));
+        self.blocked_us += t.elapsed().as_micros() as u64;
+        r
+    }
+}
+
+fn size_mismatch(out: &Path) -> Error {
+    Error::Other(format!("压缩包损坏：{} 实际大小和登记的不符", out.display()))
+}
+
 /// 建好父目录，并确认它（解析符号链接后）仍在目标文件夹里。
 fn prepare_parent(dest_real: &Path, out: &Path) -> Result<(), Error> {
     let parent = out.parent().unwrap_or(dest_real);
@@ -284,18 +379,21 @@ fn free_space(dir: &Path) -> Option<u64> {
     Some(s.f_bavail as u64 * s.f_frsize as u64)
 }
 
+/// 边解边写：写盘交给 write_behind 的线程，解码不用等每一块写完（同 rar）
 fn write_file(r: &mut dyn Read, out: &Path, p: &Progress) -> Result<(), Error> {
-    let mut f = File::create(out)?;
     let mut buf = vec![0u8; 1 << 20];
-    loop {
-        p.check_cancel()?;
-        let n = r.read(&mut buf)?;
-        if n == 0 {
-            return Ok(());
+    let (decoded, written) = write_behind(File::create(out)?, |sink| -> Result<(), Error> {
+        loop {
+            p.check_cancel()?;
+            let n = r.read(&mut buf)?;
+            if n == 0 || !sink(&buf[..n]) {
+                return Ok(());
+            }
+            p.add(n as u64);
         }
-        f.write_all(&buf[..n])?;
-        p.add(n as u64);
-    }
+    });
+    decoded?;
+    Ok(written?)
 }
 
 // ---------------- zip ----------------
@@ -307,7 +405,7 @@ fn extract_zip(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
         }
         e => Error::Other(format!("zip: {e}")),
     };
-    let mut z = zip::ZipArchive::new(File::open(path)?).map_err(zip_err)?;
+    let mut z = zip::ZipArchive::new(SeekBuf::new(File::open(path)?)).map_err(zip_err)?;
     let mut total = 0;
     for i in 0..z.len() {
         total += z.by_index_raw(i).map_err(zip_err)?.size();
@@ -315,21 +413,60 @@ fn extract_zip(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
     p.total.store(total, Ordering::Relaxed);
     check_space(dest, total)?;
     let dest_real = dest.canonicalize()?;
-    for i in 0..z.len() {
-        p.check_cancel()?;
-        let mut f = match password {
-            Some(pw) => z.by_index_decrypt(i, pw.as_bytes()).map_err(zip_err)?.map_err(|_| Error::WrongPassword)?,
-            None => z.by_index(i).map_err(zip_err)?,
-        };
-        let out = safe_join(&dest_real, &zip_name(f.name_raw()))?;
-        if f.is_dir() {
-            fs::create_dir_all(&out)?;
-            continue;
+    with_writers(|files| {
+        for i in 0..z.len() {
+            p.check_cancel()?;
+            let mut f = match password {
+                Some(pw) => z.by_index_decrypt(i, pw.as_bytes()).map_err(zip_err)?.map_err(|_| Error::WrongPassword)?,
+                None => z.by_index(i).map_err(zip_err)?,
+            };
+            let out = safe_join(&dest_real, &zip_name(f.name_raw()))?;
+            if f.is_dir() {
+                fs::create_dir_all(&out)?;
+                continue;
+            }
+            let size = f.size();
+            files.put(&mut f, size, &dest_real, out, p)?;
         }
-        prepare_parent(&dest_real, &out)?;
-        write_file(&mut f, &out, p)?;
+        Ok(())
+    })
+}
+
+/// 4 MB 读缓冲，seek 到缓冲里的位置不丢缓冲。PS5 上小块读很慢（解码器每次只要 32 KB），
+/// 而 zip 每个文件都要 seek 一次，std 的 BufReader 一 seek 就清空缓冲。
+struct SeekBuf {
+    r: io::BufReader<File>,
+    pos: u64,
+}
+
+impl SeekBuf {
+    fn new(f: File) -> Self {
+        SeekBuf { r: io::BufReader::with_capacity(4 << 20, f), pos: 0 }
     }
-    Ok(())
+}
+
+impl Read for SeekBuf {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.r.read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for SeekBuf {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let to = match from {
+            SeekFrom::Start(p) => p,
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d).ok_or(io::ErrorKind::InvalidInput)?,
+            SeekFrom::End(_) => {
+                self.pos = self.r.seek(from)?;
+                return Ok(self.pos);
+            }
+        };
+        self.r.seek_relative(to as i64 - self.pos as i64)?; // 在缓冲里就只移指针
+        self.pos = to;
+        Ok(to)
+    }
 }
 
 /// zip 文件名：UTF-8，否则按 GBK（国内 Windows 打的包常见）。
@@ -354,6 +491,7 @@ fn extract_7z(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) ->
     p.total.store(total, Ordering::Relaxed);
     check_space(dest, total)?;
     let dest_real = dest.canonicalize()?;
+    with_writers(|files| {
     let mut failure = None;
     reader
         .for_each_entries(|entry, data| {
@@ -367,8 +505,7 @@ fn extract_7z(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) ->
                     fs::create_dir_all(&out)?;
                     return Ok(());
                 }
-                prepare_parent(&dest_real, &out)?;
-                write_file(data, &out, p)
+                files.put(data, entry.size(), &dest_real, out, p)
             })();
             match step {
                 Ok(()) => Ok(true),
@@ -380,6 +517,7 @@ fn extract_7z(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) ->
         })
         .map_err(sz_err)?;
     failure.map_or(Ok(()), Err)
+    })
 }
 
 /// `x.7z.001`, `x.7z.002`… 串成一个可 Seek 的流；其他文件就是它自己。
@@ -528,6 +666,10 @@ fn unpack_rar(
     rar_err: &dyn Fn(unrar_ng::error::UnrarError) -> Error,
 ) -> Result<(), Error> {
     let mut archive = archive?;
+    // 小文件解到内存时也得给 UnRAR 一个回看用的 fd：不给它就不限窗口，按字典大小申请（可达 4 GB）。
+    // 小文件回看不会超过 1 GB，这个 fd 实际不会被读，随便一个能打开的就行。
+    let dummy = fs::File::open(dest_real)?;
+    with_writers(|files| {
     while let Some(header) = archive.read_header().map_err(rar_err)? {
         p.check_cancel()?;
         let (name, size, is_dir) = {
@@ -540,7 +682,26 @@ fn unpack_rar(
             archive = header.skip().map_err(rar_err)?;
             continue;
         }
-        prepare_parent(&dest_real, &out)?;
+        files.prepare(dest_real, &out)?;
+        if size <= SMALL_FILE {
+            let mut data = Vec::with_capacity(size as usize);
+            unsafe { bdps5_set_far_fd(std::os::fd::AsRawFd::as_raw_fd(&dummy)) };
+            let next = header.process_to(
+                |d| {
+                    data.extend_from_slice(d);
+                    data.len() as u64 <= size // 比登记的大就叫停，免得撑爆内存
+                },
+                &p.cancel,
+            );
+            unsafe { bdps5_set_far_fd(-1) };
+            p.check_cancel()?;
+            if data.len() as u64 > size {
+                return Err(size_mismatch(&out));
+            }
+            archive = next.map_err(rar_err)?;
+            files.send(out, data, p)?;
+            continue;
+        }
         *p.current.lock().unwrap() = Some(out.clone());
         // UnRAR 只解压。数据攒满 4 MB 交给写盘线程（PS5 上每次 write 很贵，ps5upload #826 实测小块写
         // 只有 ~10 MB/s）；两块缓冲轮换，一块在写盘时 UnRAR 接着解到另一块，解压和写盘同时进行。
@@ -566,6 +727,7 @@ fn unpack_rar(
         p.add(size);
     }
     Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -606,6 +768,49 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn seekbuf_matches_file() {
+        let path = std::env::temp_dir().join(format!("seekbuf-{}", std::process::id()));
+        let data: Vec<u8> = (0..10_000_000u32).map(|i| (i * 7 % 256) as u8).collect();
+        fs::write(&path, &data).unwrap();
+        let mut r = SeekBuf::new(File::open(&path).unwrap());
+        let mut buf = [0u8; 1000];
+        for &(from, at) in &[(SeekFrom::Start(5), 5u64), (SeekFrom::Start(4_200_000), 4_200_000), (SeekFrom::Current(-300_000), 3_901_000), (SeekFrom::Start(100), 100), (SeekFrom::End(-1000), 9_999_000)] {
+            assert_eq!(r.seek(from).unwrap(), at);
+            r.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf[..], &data[at as usize..at as usize + 1000]);
+        }
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// 小文件走并行写盘线程、大文件当场写，内容和目录都要对
+    #[test]
+    fn extracts_zip_small_and_big_files() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("zipx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("t.zip");
+        let mut w = zip::ZipWriter::new(File::create(&src).unwrap());
+        let opt = zip::write::FileOptions::default();
+        for i in 0..300 {
+            w.start_file(format!("d{}/f{i}.txt", i % 7), opt).unwrap();
+            w.write_all(format!("file {i}").as_bytes()).unwrap();
+        }
+        let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        w.start_file("big.bin", opt).unwrap();
+        w.write_all(&big).unwrap();
+        w.finish().unwrap();
+        let p = Progress::default();
+        let dest = extract(&src, None, &p).unwrap();
+        for i in 0..300 {
+            assert_eq!(fs::read_to_string(dest.join(format!("d{}/f{i}.txt", i % 7))).unwrap(), format!("file {i}"));
+        }
+        assert_eq!(fs::read(dest.join("big.bin")).unwrap(), big);
+        assert_eq!(p.bytes(), p.total.load(Ordering::Relaxed));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// 用 RAR_SAMPLE 指向的压缩包（unrar.rs 的 data/version.rar）实测解压；没设就跳过。
     #[test]

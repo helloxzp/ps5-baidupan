@@ -7,14 +7,10 @@
         <el-radio-button value="downloads">下载目录</el-radio-button>
         <el-radio-button value="all">其他目录</el-radio-button>
       </el-radio-group>
+      <el-icon class="crumb-folder"><FolderOpened /></el-icon>
       <el-breadcrumb separator="/">
         <el-breadcrumb-item :class="{ 'is-last': pathParts.length === 0 }">
-          <span class="crumb-link" @click="navigateToDir('')">
-            <el-icon>
-              <HomeFilled/>
-            </el-icon>
-            <span v-if="!isMobile">{{ mode === 'all' ? '根目录' : '下载目录' }}</span>
-          </span>
+          <span class="crumb-link" @click="navigateToDir('')">{{ mode === 'all' ? '根目录' : '下载目录' }}</span>
         </el-breadcrumb-item>
         <el-breadcrumb-item
             v-for="(part, index) in pathParts"
@@ -89,72 +85,86 @@
       <el-button size="small" text @click="clipboard = null">取消</el-button>
     </div>
 
-    <!-- 任务列表（上传 / 复制移动 / 解压）：两个以上可折叠 -->
+    <!-- 任务列表（上传 / 复制移动 / 解压 / 安装）：两个以上时默认折叠，只显示一个（优先进行中的），点标题展开 -->
     <div v-if="taskCount > 0" class="task-panel">
       <div v-if="taskCount > 1" class="task-panel__head" @click="toggleTasks">
         <el-icon :class="['task-panel__arrow', { collapsed: tasksCollapsed }]"><ArrowDown /></el-icon>
         <span>{{ taskCount }} 个任务<template v-if="runningCount">，{{ runningCount }} 个进行中</template></span>
         <span class="task-panel__toggle">{{ tasksCollapsed ? '展开' : '收起' }}</span>
       </div>
-      <div v-show="taskCount <= 1 || !tasksCollapsed" class="task-panel__body">
+      <div class="task-panel__body">
       <!-- 上传进度 -->
-      <div v-if="uploads.length > 0" class="upload-list">
-        <div v-for="u in uploads" :key="u.id" class="upload-item">
+      <div v-if="uploads.length > 0" v-show="!showOneTask || oneTaskKey.startsWith('up')" class="upload-list">
+        <div v-for="u in uploads" v-show="!showOneTask || oneTaskKey === `up${u.id}`" :key="u.id" class="upload-item">
           <span class="upload-name">{{ u.name }}</span>
           <el-progress
               :percentage="u.size ? Math.floor((u.loaded / u.size) * 100) : 100"
               :status="u.error ? 'exception' : u.done ? 'success' : undefined"
+              :show-text="!u.done"
               :stroke-width="6"
               class="upload-progress"
           />
-          <span v-if="!u.done && !u.error" class="task-speed">{{ speedText(`up${u.id}`, u.loaded, u.size) }}</span>
-          <span v-if="u.error" class="upload-error">{{ u.error }}</span>
+          <div class="task-tail">
+            <el-button v-if="u.done" size="small" type="success" @click="uploads = uploads.filter(x => x !== u)">完成</el-button>
+            <span v-if="!u.done && !u.error" class="task-speed">{{ speedText(`up${u.id}`, u.loaded, u.size) }}</span>
+            <span v-if="u.error" class="upload-error">{{ u.error }}</span>
+          </div>
         </div>
       </div>
 
       <!-- 复制 / 移动进度 -->
-      <div v-if="pasteJobs.length > 0" class="upload-list">
-        <div v-for="j in pasteJobs" :key="j.id" class="upload-item">
+      <div v-if="pasteJobs.length > 0" v-show="!showOneTask || oneTaskKey.startsWith('op')" class="upload-list">
+        <div v-for="j in pasteJobs" v-show="!showOneTask || oneTaskKey === `op${j.id}`" :key="j.id" class="upload-item">
           <span class="upload-name">{{ j.kind === 'move' ? '移动' : '复制' }} {{ j.title }}</span>
           <el-progress
               :percentage="jobPercent(j)"
               :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
+              :show-text="j.status !== 'done'"
               :stroke-width="6"
               class="upload-progress"
           />
-          <span v-if="j.status === 'running'" class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
-          <el-button v-if="j.status === 'running'" size="small" text type="danger" @click="cancelFileJob(j.id)">取消</el-button>
-          <span v-if="j.error" class="upload-error">{{ j.error }}</span>
+          <div class="task-tail">
+            <el-button v-if="j.status === 'done'" size="small" type="success" @click="dismissed.add(j.id)">完成</el-button>
+            <span v-if="j.status === 'running'" class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
+            <el-button v-if="j.status === 'running'" size="small" type="danger" @click="cancelFileJob(j.id)">取消</el-button>
+            <span v-if="j.error" class="upload-error">{{ j.error }}</span>
+          </div>
         </div>
       </div>
 
       <!-- 解压进度 -->
-      <div v-if="extractJobs.length > 0" class="upload-list">
-        <div v-for="j in extractJobs" :key="j.id" class="upload-item">
+      <div v-if="extractJobs.length > 0" v-show="!showOneTask || oneTaskKey.startsWith('ex')" class="upload-list">
+        <div v-for="j in extractJobs" v-show="!showOneTask || oneTaskKey === `ex${j.id}`" :key="j.id" class="upload-item">
           <span class="upload-name" :title="j.archive">解压 {{ baseName(j.archive) }}</span>
           <el-progress
               :percentage="j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
               :stroke-width="6"
               class="upload-progress"
           />
-          <span class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
-          <el-button size="small" text type="danger" @click="handleExtract({ path: j.archive, name: baseName(j.archive) } as FileEntry)">取消</el-button>
+          <div class="task-tail">
+            <span class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
+            <el-button size="small" type="danger" @click="handleExtract({ path: j.archive, name: baseName(j.archive) } as FileEntry)">取消</el-button>
+          </div>
         </div>
       </div>
 
       <!-- 安装进度（主机后台安装，这里只显示） -->
-      <div v-if="installJobs.length > 0" class="upload-list">
-        <div v-for="j in installJobs" :key="j.id" class="upload-item">
+      <div v-if="shownInstalls.length > 0" v-show="!showOneTask || oneTaskKey.startsWith('in')" class="upload-list">
+        <div v-for="j in shownInstalls" v-show="!showOneTask || oneTaskKey === `in${j.id}`" :key="j.id" class="upload-item">
           <span class="upload-name" :title="j.name">安装 {{ j.name }}</span>
           <el-progress
               :percentage="j.status === 'done' ? 100 : j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
               :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
+              :show-text="j.status !== 'done'"
               :stroke-width="6"
               class="upload-progress"
           />
-          <span v-if="j.status === 'running'" class="task-speed">{{ [stageText(j.stage), speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
-          <span v-else-if="j.status === 'untracked'" class="task-speed">已交给主机，进度看主机通知</span>
-          <span v-if="j.error" class="upload-error">{{ j.error }}</span>
+          <div class="task-tail">
+            <el-button v-if="j.status === 'done'" size="small" type="success" @click="dismissed.add(j.id)">完成</el-button>
+            <span v-if="j.status === 'running'" class="task-speed">{{ [stageText(j.stage), speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
+            <span v-else-if="j.status === 'untracked'" class="task-speed">已交给主机，进度看主机通知</span>
+            <span v-if="j.error" class="upload-error">{{ j.error }}</span>
+          </div>
         </div>
       </div>
       </div>
@@ -433,7 +443,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -726,12 +736,12 @@ function extractLabel(row: FileEntry): string {
 /** 速度 · 剩余时间 */
 function speedText(id: string, done: number, total: number): string {
   const v = speeds[id]?.speed ?? 0
-  if (v <= 0) return ''
+  if (v <= 0) return '计算中…' // 还没有两次采样，先占位
   return total > done ? `${formatFileSize(v)}/s · 剩余 ${formatETA(total - done, v)}` : `${formatFileSize(v)}/s`
 }
 
 const extractJobs = computed(() => Object.values(extracting))
-const taskCount = computed(() => uploads.value.length + pasteJobs.value.length + extractJobs.value.length + installJobs.value.length)
+const taskCount = computed(() => uploads.value.length + pasteJobs.value.length + extractJobs.value.length + shownInstalls.value.length)
 const runningCount = computed(() =>
   uploads.value.filter(u => !u.done && !u.error).length +
   pasteJobs.value.filter(j => j.status === 'running').length +
@@ -740,6 +750,7 @@ const runningCount = computed(() =>
 
 // pkg 安装进度：有进行中的就每 2 秒问一次（后端每次查系统的安装状态）
 const installJobs = ref<PkgInstallJob[]>([])
+const shownInstalls = computed(() => installJobs.value.filter(j => !dismissed.has(j.id)))
 let installTimer: ReturnType<typeof setInterval> | undefined
 
 async function pollInstalls() {
@@ -769,10 +780,21 @@ function stageText(stage: string): string {
     queued: '排队中', preparing: '准备中', paused: '已暂停', playable: '可以游玩', completed: '已完成',
   } as Record<string, string>)[stage] ?? stage
 }
-const tasksCollapsed = ref(localStorage.getItem('localFiles.tasksCollapsed') === '1')
+const tasksCollapsed = ref(localStorage.getItem('localFiles.tasksCollapsed') !== '0') // 默认折叠
+const showOneTask = computed(() => taskCount.value > 1 && tasksCollapsed.value)
+// 折叠时显示的那个任务：第一个进行中的，都结束了就显示第一个
+const oneTaskKey = computed(() => {
+  const all = [
+    ...uploads.value.map(u => ({ key: `up${u.id}`, running: !u.done && !u.error })),
+    ...pasteJobs.value.map(j => ({ key: `op${j.id}`, running: j.status === 'running' })),
+    ...extractJobs.value.map(j => ({ key: `ex${j.id}`, running: true })),
+    ...shownInstalls.value.map(j => ({ key: `in${j.id}`, running: j.status === 'running' })),
+  ]
+  return (all.find(t => t.running) ?? all[0])?.key ?? ''
+})
 function toggleTasks() {
   tasksCollapsed.value = !tasksCollapsed.value
-  localStorage.setItem('localFiles.tasksCollapsed', tasksCollapsed.value ? '1' : '')
+  localStorage.setItem('localFiles.tasksCollapsed', tasksCollapsed.value ? '1' : '0')
 }
 const baseName = (p: string) => p.split(PATH_SEPARATOR_RE).pop() || p
 
@@ -1060,7 +1082,12 @@ async function handlePaste() {
 
 // ===== 后台任务（复制 / 移动 / 校验）进度 =====
 const opJobs = ref<FileJob[]>([])
-const pasteJobs = computed(() => opJobs.value.filter(j => j.kind === 'copy' || j.kind === 'move'))
+// 点了「完成」的任务不再显示。后端还留着记录（payload 重启才清空），所以记在浏览器里，刷新后也不出现。
+// ponytail: id 只增不删，每个任务几十字节，攒到几千个才值得清理
+const DISMISSED_KEY = 'localFiles.dismissedTasks'
+const dismissed = reactive(new Set<string>(JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]')))
+watch(dismissed, () => localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissed])))
+const pasteJobs = computed(() => opJobs.value.filter(j => (j.kind === 'copy' || j.kind === 'move') && !dismissed.has(j.id)))
 let opTimer: ReturnType<typeof setInterval> | undefined
 
 function jobPercent(j: FileJob | null | undefined): number {
@@ -1218,7 +1245,7 @@ onUnmounted(() => {
 </script>
 
 <script lang="ts">
-export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFilled, Picture, Download, Back, FolderAdd, Scissor, CopyDocument, ArrowDown } from '@element-plus/icons-vue'
+export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreFilled, Picture, Download, Back, FolderAdd, Scissor, CopyDocument, ArrowDown } from '@element-plus/icons-vue'
 </script>
 
 <style scoped lang="scss">
@@ -1261,8 +1288,11 @@ export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFil
   font-variant-numeric: tabular-nums;
 }
 
+/* 和旁边的按钮一样高、一样大的字 */
 .readonly-tag {
   margin-right: 4px;
+  height: 32px;
+  font-size: 14px;
 }
 
 .up-hint {
@@ -1511,15 +1541,27 @@ export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFil
     font-size: 13px;
   }
 
+  /* 名字和速度两边等分，进度条固定 40% 宽，落在一行的中间 */
   .upload-name {
-    flex: 0 1 40%;
+    flex: 1 1 0;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .upload-progress {
-    flex: 1;
+    flex: 0 0 40%;
+  }
+
+  /* 速度、取消、出错信息放一组，和名字等宽，进度条才在正中 */
+  .task-tail {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
   }
 
   .upload-error {
@@ -1559,10 +1601,30 @@ export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFil
     display: none;
   }
 
+  // 样式同选择目录弹窗里的路径（FilePicker/NavigatorBar），只是没有输入框边框
+  .crumb-folder {
+    flex-shrink: 0;
+    margin-right: -4px;
+    color: var(--el-text-color-secondary);
+  }
+
+  :deep(.el-breadcrumb) {
+    font-size: 14px;
+  }
+
   // 点击热区放在层级文字上，分隔符不参与点击
   .crumb-link {
     display: inline-flex;
     align-items: center;
+    padding: 2px 4px;
+    border-radius: 4px;
+    color: var(--el-text-color-regular);
+    font-weight: normal;
+  }
+
+  :deep(.el-breadcrumb__item.is-last) .crumb-link {
+    color: var(--el-text-color-primary);
+    font-weight: 500;
   }
 
   // 非当前层级的路径可点击跳转，给出手型指针与悬停高亮
@@ -1571,6 +1633,7 @@ export { Folder, Document, Refresh, HomeFilled, Loading, Delete, Upload, MoreFil
 
     &:hover {
       color: var(--el-color-primary);
+      background-color: var(--el-fill-color-light);
     }
   }
 

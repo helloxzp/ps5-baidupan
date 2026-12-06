@@ -71,6 +71,22 @@ pub async fn list_local_files(
     }
 }
 
+/// 删文件夹：先改成隐藏名（原位置立刻空出来），再在后台删。PS5 上删一个文件要几毫秒，
+/// 几万个文件的文件夹要删好几分钟，不能让请求一直等着。改名失败就返回错误，什么都不删。
+// ponytail: 删到一半 payload 退出会留下 .xxx.deleting-…（下载目录里看不见，全盘模式能看见）
+pub fn delete_in_background(dir: &std::path::Path) -> std::io::Result<()> {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let trash = dir.with_file_name(format!(".{name}.deleting-{nanos}"));
+    std::fs::rename(dir, &trash)?;
+    std::thread::spawn(move || {
+        if let Err(e) = std::fs::remove_dir_all(&trash) {
+            error!("后台删除失败 {}: {}", trash.display(), e);
+        }
+    });
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DeleteLocalFilesRequest {
     pub paths: Vec<String>,
@@ -103,9 +119,9 @@ pub async fn delete_local_files(
             continue;
         };
 
-        // 符号链接只删链接本身
+        // 符号链接只删链接本身；文件夹在后台删
         let result = if canonical.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            std::fs::remove_dir_all(&canonical)
+            delete_in_background(&canonical)
         } else {
             std::fs::remove_file(&canonical)
         };
@@ -382,5 +398,28 @@ mod tests {
         ] {
             assert_eq!(in_user_area(Path::new(p), strict), ok, "{p} strict={strict}");
         }
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    #[test]
+    fn delete_in_background_frees_name_then_removes() {
+        let base = std::env::temp_dir().join(format!("bgdel-{}", std::process::id()));
+        let dir = base.join("victim");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for i in 0..50 {
+            std::fs::write(dir.join("sub").join(i.to_string()), b"x").unwrap();
+        }
+        super::delete_in_background(&dir).unwrap();
+        assert!(!dir.exists(), "原位置应立刻空出来");
+        for _ in 0..100 {
+            if std::fs::read_dir(&base).unwrap().next().is_none() {
+                std::fs::remove_dir(&base).unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("后台没删完");
     }
 }

@@ -59,7 +59,7 @@
                 :key="index"
                 @click.stop="handleCrumbClick(crumb.path)"
             >
-              <span class="crumb-item" :class="{ 'is-current': index === breadcrumbs.length - 1 }">
+              <span class="crumb-item" :class="{ 'is-current': index === breadcrumbs.length - 1 }" :title="crumb.name">
                 {{ crumb.name }}
               </span>
             </el-breadcrumb-item>
@@ -352,6 +352,14 @@ watch(() => props.currentPath, () => {
   flex-shrink: 0;
 }
 
+/* 收起时只留放大镜：隐藏的输入框和 gap 仍会占位，把图标挤偏 */
+.search-box:not(.is-expanded) {
+  gap: 0;
+}
+.search-box:not(.is-expanded) :deep(.el-input) {
+  display: none;
+}
+
 .search-box.is-expanded {
   width: 160px;
   padding: 2px 8px 2px 4px;
@@ -445,6 +453,27 @@ watch(() => props.currentPath, () => {
 .breadcrumb-overlay :deep(.el-breadcrumb) {
   font-size: 13px;
   white-space: nowrap;
+}
+
+/* 桌面端只有一行高：el-breadcrumb 的项是 float，路径长了会折成两行被裁掉。改成单行；
+   排不下时靠右，裁掉左边的上级目录，当前目录始终看得见（放得下时 breadcrumb 撑满，照常左对齐） */
+.breadcrumb-overlay:not(.is-mobile) {
+  justify-content: flex-end;
+  /* 从输入框的文件夹图标右边开始，别把图标盖住；右边只留一点边距 */
+  left: 30px;
+  right: 1px;
+  padding: 0 8px 0 0;
+}
+.breadcrumb-overlay:not(.is-mobile) :deep(.el-breadcrumb) {
+  display: flex;
+  flex: 1 0 auto;
+}
+.breadcrumb-overlay:not(.is-mobile) :deep(.el-breadcrumb__item) {
+  float: none;
+  flex-shrink: 0;
+}
+.breadcrumb-overlay:not(.is-mobile) :deep(.el-breadcrumb__item:last-child .el-breadcrumb__separator) {
+  display: none;
 }
 
 /* 不依赖 :last-child 结构伪类控制分隔符，避免层级增删后 "/" 残留 display:none */

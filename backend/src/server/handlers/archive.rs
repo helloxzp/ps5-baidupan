@@ -104,10 +104,7 @@ pub async fn start_extract(
     let job_id = id.clone();
     let password = req.password.filter(|p| !p.is_empty());
     tokio::task::spawn_blocking(move || {
-        // 抢 CPU：nice -20（同 unrar-ps5）。FreeBSD 的 nice 按进程算，整个 payload 都会提高优先级。
-        // ponytail: 解压完不还原；只有和游戏抢 CPU 时才有区别。
-        let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -20) };
-        tracing::info!("解压提高优先级 nice -20: {}", if rc == 0 { "成功".to_string() } else { std::io::Error::last_os_error().to_string() });
+        // 不提优先级（不要 nice -20）：-20 下的大量磁盘读写两次赶上 PS5 死机，而解压主线程只用 ~20% CPU，提了也不快。
         let result = archive::extract(&path, password.as_deref(), &progress);
         let mut jobs = JOBS.lock().unwrap();
         let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else { return };
