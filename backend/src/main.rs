@@ -315,6 +315,8 @@ async fn run() -> anyhow::Result<()> {
         "Baidu Netdisk Rust v{} 启动中...",
         env!("CARGO_PKG_VERSION")
     );
+    #[cfg(feature = "ps5")]
+    info!("baidu-ps5 payload v{} (build {})", ps5::VERSION, ps5::BUILD);
 
     // 创建应用状态
     let app_state = AppState::new().await?;

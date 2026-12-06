@@ -89,25 +89,9 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// 正在解压到的文件夹（解压期间不许删除 / 改名 / 移走）
     pub dest: Mutex<Option<PathBuf>>,
-    /// 解压线程（也是 UnRAR 解压主线程）累计 CPU 毫秒，由它自己定时记下
-    /// （PS5 上从别的线程读这个线程的 CPU 时钟，读到的是读的那个线程的）
-    thread_cpu_ms: AtomicU64,
 }
 
 impl Progress {
-    /// 解压线程累计用的 CPU 毫秒：接近墙钟说明它一直在算，明显少说明在等读写
-    pub fn thread_cpu_ms(&self) -> u64 {
-        self.thread_cpu_ms.load(Ordering::Relaxed)
-    }
-
-    /// 在解压线程里调用：记下本线程的 CPU 时间
-    fn note_thread_cpu(&self) {
-        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
-        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
-            self.thread_cpu_ms.store(ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000, Ordering::Relaxed);
-        }
-    }
-
     pub fn bytes(&self) -> u64 {
         let writing = self
             .current
@@ -149,7 +133,6 @@ pub fn extract(archive: &Path, password: Option<&str>, p: &Progress) -> Result<P
     let dest = unique_dest(archive);
     fs::create_dir(&dest)?;
     *p.dest.lock().unwrap() = Some(dest.clone());
-    tracing::info!("解压线程数上限（UnRAR 用 CPU 数）: {:?}", std::thread::available_parallelism());
     let result = match kind {
         Kind::Zip => extract_zip(archive, &dest, password, p),
         Kind::SevenZ => extract_7z(archive, &dest, password, p),
@@ -276,7 +259,6 @@ const SMALL_FILE: u64 = 1 << 20;
 fn with_writers(run: impl FnOnce(&mut Files) -> Result<(), Error>) -> Result<(), Error> {
     const WRITERS: usize = 2;
     let failed: Mutex<Option<io::Error>> = Mutex::new(None);
-    let t0 = std::time::Instant::now();
     let result = std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Vec<u8>)>(32);
         let rx = std::sync::Arc::new(Mutex::new(rx));
@@ -290,15 +272,7 @@ fn with_writers(run: impl FnOnce(&mut Files) -> Result<(), Error>) -> Result<(),
                 }
             });
         }
-        let mut files = Files { tx, last_parent: None, files: 0, blocked_us: 0 };
-        let r = run(&mut files);
-        tracing::info!(
-            "zip/7z: {} 个小文件交给写盘线程, 用时 {} ms, 其中主线程等写盘 {} ms",
-            files.files,
-            t0.elapsed().as_millis(),
-            files.blocked_us / 1000
-        );
-        r
+        run(&mut Files { tx, last_parent: None })
     });
     result?;
     failed.into_inner().unwrap().map_or(Ok(()), |e| Err(e.into()))
@@ -308,8 +282,6 @@ struct Files {
     tx: std::sync::mpsc::SyncSender<(PathBuf, Vec<u8>)>,
     /// 上一个已经建好、检查过的父目录：同一目录下的文件不再重复检查
     last_parent: Option<PathBuf>,
-    files: u64,
-    blocked_us: u64,
 }
 
 impl Files {
@@ -340,11 +312,7 @@ impl Files {
     /// 解好的小文件交给写盘线程
     fn send(&mut self, out: PathBuf, data: Vec<u8>, p: &Progress) -> Result<(), Error> {
         p.add(data.len() as u64);
-        self.files += 1;
-        let t = std::time::Instant::now();
-        let r = self.tx.send((out, data)).map_err(|_| Error::Other("写盘线程已退出".into()));
-        self.blocked_us += t.elapsed().as_micros() as u64;
-        r
+        self.tx.send((out, data)).map_err(|_| Error::Other("写盘线程已退出".into()))
     }
 }
 
@@ -711,13 +679,7 @@ fn unpack_rar(
         let reader = fs::File::open(&out)?;
         unsafe { bdps5_set_far_fd(std::os::fd::AsRawFd::as_raw_fd(&reader)) };
         let (next, written) = write_behind(file, |sink| {
-            header.process_to(
-                |data| {
-                    p.note_thread_cpu();
-                    sink(data)
-                },
-                &p.cancel,
-            )
+            header.process_to(sink, &p.cancel)
         });
         unsafe { bdps5_set_far_fd(-1) };
         *p.current.lock().unwrap() = None;

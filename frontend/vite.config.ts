@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 import { readFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
 
 // 版本号唯一来源：package.json。编译期注入到全局常量 __APP_VERSION__，
 // 前端界面统一引用它，避免在多个组件里硬编码版本号。
@@ -9,10 +10,23 @@ const pkg = JSON.parse(
     readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf-8')
 )
 
+// 编译时的提交号，有未提交改动时加 -dirty：同一个版本号下也能分清是哪次编译的 payload
+function gitBuild(): string {
+  if (process.env.BAIDU_PS5_BUILD) return process.env.BAIDU_PS5_BUILD // ps5/build.sh 给的，和后端一致
+  try {
+    const hash = execSync('git rev-parse --short HEAD').toString().trim()
+    const dirty = execSync('git status --porcelain').toString().trim() ? '-dirty' : ''
+    return hash + dirty
+  } catch {
+    return 'unknown'
+  }
+}
+
 // https://vitejs.dev/config/
 export default defineConfig({
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version)
+    __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_BUILD__: JSON.stringify(gitBuild())
   },
   plugins: [vue()],
   resolve: {

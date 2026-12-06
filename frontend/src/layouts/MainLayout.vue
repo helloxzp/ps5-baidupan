@@ -82,11 +82,12 @@
       </el-menu>
 
       <div class="sidebar-footer">
-        <el-button
-            :icon="isCollapse ? Expand : Fold"
-            circle
-            @click="toggleCollapse"
-        />
+        <button class="collapse-btn" :title="isCollapse ? '展开菜单' : '收起菜单'" @click="toggleCollapse">
+          <el-icon><component :is="isCollapse ? Expand : Fold" /></el-icon>
+        </button>
+        <div class="app-version" :title="`版本 ${APP_VERSION_LABEL}，编译自 ${APP_BUILD}`">
+          {{ APP_VERSION_LABEL }}<template v-if="!isCollapse"> · {{ APP_BUILD }}</template>
+        </div>
       </div>
     </el-aside>
 
@@ -267,6 +268,7 @@
 </template>
 
 <script setup lang="ts">
+import { APP_VERSION_LABEL, APP_BUILD } from '@/utils/version'
 import { ref, computed, watch, markRaw, onMounted, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
@@ -523,9 +525,37 @@ watch(
 
   .sidebar-footer {
     display: flex;
-    justify-content: center;
-    padding: 20px 0;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 16px 0 12px;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  // 和菜单项同色、无底色，悬停时同菜单的悬停效果
+  .collapse-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.7); // 同菜单项文字
+    font-size: 22px;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.1); // 同菜单项悬停
+      color: white;
+    }
+  }
+
+  .app-version {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.45);
+    white-space: nowrap;
   }
 }
 

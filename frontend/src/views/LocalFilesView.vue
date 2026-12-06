@@ -5,7 +5,7 @@
       <div class="nav-left">
       <el-radio-group v-model="mode" class="mode-switch" @change="switchMode">
         <el-radio-button value="downloads">下载目录</el-radio-button>
-        <el-radio-button value="all">其他目录</el-radio-button>
+        <el-radio-button value="all">系统目录</el-radio-button>
       </el-radio-group>
       <el-icon class="crumb-folder"><FolderOpened /></el-icon>
       <el-breadcrumb separator="/">
@@ -449,7 +449,7 @@
       <div class="hash-name" :title="hashView.name">{{ hashView.name }}</div>
       <div v-if="hashView.job?.status === 'done'" class="hash-value">
         <code>{{ hashView.job.result }}</code>
-        <el-button size="small" type="primary" plain @click="copyText(hashView.job.result || '')">复制</el-button>
+        <el-button type="primary" plain @click="copyText(hashView.job.result || '')">复制</el-button>
       </div>
       <div v-else-if="hashView.job?.status === 'failed'" class="upload-error">{{ hashView.job.error }}</div>
       <template v-else>
@@ -515,7 +515,7 @@ const batchDeleting = ref(false)
 // 本地路径的分隔符随系统而定：Windows 是 \，类 Unix 是 /，两种都要能拆
 const PATH_SEPARATOR_RE = /[\\/]/
 
-// ===== 下载目录 / 其他目录（整个文件系统），各自记住上次的位置 =====
+// ===== 下载目录 / 系统目录（整个文件系统），各自记住上次的位置 =====
 type Mode = 'downloads' | 'all'
 const route = useRoute()
 const router = useRouter()
@@ -532,7 +532,7 @@ const parentPath = computed(() => {
   return i <= 0 ? rootPath.value : trimmed.slice(0, i)
 })
 
-// 其他目录模式下只有 /data、/user、/mnt/usbN、/mnt/extN 里能改动（同后端 writable）
+// 系统目录模式下只有 /data、/user、/mnt/usbN、/mnt/extN 里能改动（同后端 writable）
 function inUserArea(path: string, strict: boolean): boolean {
   const parts = path.split('/').filter(Boolean)
   let rootLen = 0
@@ -1434,8 +1434,13 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
 
 .hash-value {
   display: flex;
-  align-items: center;
+  align-items: stretch; // 复制按钮和左边的值一样高
   gap: 10px;
+
+  .el-button {
+    height: auto;
+    padding: 0 18px;
+  }
 
   code {
     flex: 1;

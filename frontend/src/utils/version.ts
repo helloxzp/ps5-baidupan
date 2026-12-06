@@ -5,3 +5,6 @@ export const APP_VERSION = __APP_VERSION__
 
 // 带 "v" 前缀的展示用版本号（形如 "vX.Y.Z"）
 export const APP_VERSION_LABEL = `v${__APP_VERSION__}`
+
+// 编译时的提交号（有未提交改动时带 -dirty），payload 里内嵌的前端和后端同一次编译
+export const APP_BUILD = __APP_BUILD__

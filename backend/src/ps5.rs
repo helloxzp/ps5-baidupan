@@ -53,6 +53,10 @@ fn lan_ip() -> Option<String> {
 /// Everything relative (config/, downloads/, logs/, frontend/dist) lives here.
 pub const HOME: &str = "/data/baidu-ps5";
 
+/// payload 版本号（ps5/build.sh 从 frontend/package.json 读）和编译时的提交号
+pub const VERSION: &str = match option_env!("BAIDU_PS5_VERSION") { Some(v) => v, None => "dev" };
+pub const BUILD: &str = match option_env!("BAIDU_PS5_BUILD") { Some(v) => v, None => "unknown" };
+
 fn toast(title: &str, body: &str) {
     let _ = ::ps5::Toast::new(title).sub(body).send();
 }
@@ -70,17 +74,17 @@ pub fn init() {
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_default();
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        toast("baidu-ps5 crashed", &format!("{msg} @ {at}"));
+        toast("baidu-ps5 崩溃了", &format!("{msg} @ {at}"));
     }));
     let _ = std::fs::create_dir_all(HOME);
     if let Err(e) = std::env::set_current_dir(HOME) {
-        toast("baidu-ps5", &format!("cannot enter {HOME}: {e}"));
+        toast("baidu-ps5", &format!("无法进入 {HOME}: {e}"));
     }
     if !take_over() {
-        toast("baidu-ps5", "another copy is still running and would not stop; this copy exits");
+        toast("baidu-ps5", "已在运行的那份停不下来，这次启动退出");
         std::process::exit(0);
     }
-    toast("baidu-ps5", "starting...");
+    toast(&format!("baidu-ps5 v{VERSION}"), &format!("正在启动…（编译 {BUILD}）"));
 }
 
 /// One copy at a time, and the newest wins (as ps5upload does): resending the payload
@@ -112,7 +116,7 @@ fn take_over() -> bool {
         if old <= 0 || old == unsafe { libc::getpid() } {
             return false;
         }
-        toast("baidu-ps5", &format!("replacing the running copy (pid {old})..."));
+        toast("baidu-ps5", &format!("正在替换已在运行的版本（pid {old}）…"));
         unsafe { libc::kill(old, libc::SIGTERM) };
         if !wait(15) {
             unsafe { libc::kill(old, libc::SIGKILL) };
@@ -131,12 +135,12 @@ fn take_over() -> bool {
 /// The web server accepts connections from here on.
 pub fn listening(port: u16) {
     let ip = lan_ip().unwrap_or_else(|| "<PS5 IP>".into());
-    toast("baidu-ps5 ready", &format!("open http://{ip}:{port} on your phone or PC"));
+    toast(&format!("baidu-ps5 v{VERSION} 已启动"), &format!("在手机或电脑上打开 http://{ip}:{port}"));
 }
 
 /// Startup returned an error: the payload is about to exit.
 pub fn failed(e: &anyhow::Error) {
-    toast("baidu-ps5 failed", &format!("{e:#}"));
+    toast("baidu-ps5 启动失败", &format!("{e:#}"));
 }
 
 // C/C++ code (SQLite, unrar) is built against the SDK headers, whose `struct stat`
@@ -188,7 +192,7 @@ pub unsafe extern "C" fn __ps5_fstatat11(
 
 /// Shut down cleanly (from the web UI's 系统管理 → 停止运行).
 pub fn stopped() {
-    toast("baidu-ps5 stopped", "send the payload again to restart");
+    toast("baidu-ps5 已停止", "重新发送 payload 即可再次启动");
 }
 
 // TCP receive window. The console's default receive buffer is 64 KB, which caps

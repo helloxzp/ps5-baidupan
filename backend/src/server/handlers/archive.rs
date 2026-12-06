@@ -36,24 +36,6 @@ pub struct JobView {
     error_code: Option<&'static str>,
     done_bytes: u64,
     total_bytes: u64,
-    /// 本进程累计 CPU 时间（毫秒）：和墙钟对比，看解压是卡在 CPU 还是磁盘
-    cpu_ms: u64,
-    /// 本进程累计缺页（需要读盘 / 换入的）次数：看解压是否在等内存换入
-    major_faults: u64,
-    /// 本进程常驻内存峰值（MiB）
-    max_rss_mib: u64,
-    /// 解压线程（UnRAR 解压主线程）累计 CPU 毫秒
-    thread_cpu_ms: u64,
-}
-
-/// (CPU 毫秒, 硬缺页次数, 常驻内存峰值 MiB)
-fn process_usage() -> (u64, u64, u64) {
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
-        return (0, 0, 0);
-    }
-    let ms = |t: libc::timeval| t.tv_sec as u64 * 1000 + t.tv_usec as u64 / 1000;
-    (ms(ru.ru_utime) + ms(ru.ru_stime), ru.ru_majflt as u64, ru.ru_maxrss as u64 / 1024) // maxrss 单位 KiB
 }
 
 #[derive(Deserialize)]
@@ -136,7 +118,6 @@ pub fn busy(path: &std::path::Path) -> bool {
 }
 
 pub async fn list_jobs() -> Json<ApiResponse<Vec<JobView>>> {
-    let (cpu_ms, major_faults, max_rss_mib) = process_usage();
     let jobs = JOBS.lock().unwrap();
     let views = jobs
         .iter()
@@ -149,10 +130,6 @@ pub async fn list_jobs() -> Json<ApiResponse<Vec<JobView>>> {
             error_code: j.error_code,
             done_bytes: j.progress.bytes(),
             total_bytes: j.progress.total.load(Ordering::Relaxed),
-            cpu_ms,
-            major_faults,
-            max_rss_mib,
-            thread_cpu_ms: j.progress.thread_cpu_ms(),
         })
         .collect();
     Json(ApiResponse::success(views))

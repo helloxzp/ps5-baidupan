@@ -15,6 +15,12 @@ export CXX_x86_64_sie_ps5_std="$here/cxx.sh"
 export CFLAGS_x86_64_sie_ps5_std="-include $here/stat11.h"
 export CXXFLAGS_x86_64_sie_ps5_std="-include $here/stat11.h"
 
+# Payload version: the one source is frontend/package.json (the web UI shows it too).
+# The backend gets it plus the git commit through env (option_env! in src/ps5.rs).
+version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$here/../frontend/package.json")"
+build="$(git -C "$here/.." rev-parse --short HEAD)$(git -C "$here/.." diff --quiet HEAD -- . 2>/dev/null || echo -dirty)"
+export BAIDU_PS5_VERSION="$version" BAIDU_PS5_BUILD="$build"
+
 # The payload embeds frontend/dist, so it must be built first.
 (cd "$here/../frontend" && npm ci --silent && npm run build --silent)
 # Embedded gzipped (served with Content-Encoding: gzip): 2.4 MB -> ~0.7 MB of payload RAM.
@@ -39,4 +45,7 @@ cargo "+$toolchain" build --release --no-default-features --features ps5 \
 mkdir -p "$here/out"
 rm -rf "$here/out/baidu-ps5"
 "$sdk/bin/prospero-strip" -o "$here/out/baidu-ps5.elf" target/x86_64-sie-ps5-std/release/baidu-netdisk-rust
-ls -l "$here/out/baidu-ps5.elf"
+# Versioned copy for Payload Manager: it shows a locally imported payload by file name only
+rm -f "$here"/out/baidu-ps5-v*.elf
+cp "$here/out/baidu-ps5.elf" "$here/out/baidu-ps5-v$version.elf"
+ls -l "$here/out/baidu-ps5.elf" "$here/out/baidu-ps5-v$version.elf"

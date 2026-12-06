@@ -8,7 +8,7 @@ const apiClient = axios.create({
     timeout: 30000,
 })
 
-/** 「其他目录」模式：所有本地文件接口都带上 all=true，可访问整个文件系统 */
+/** 「系统目录」模式：所有本地文件接口都带上 all=true，可访问整个文件系统 */
 let scopeAll = false
 export function setScopeAll(all: boolean) {
     scopeAll = all

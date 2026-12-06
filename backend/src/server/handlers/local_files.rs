@@ -248,7 +248,8 @@ pub async fn download_local_file(
         return (StatusCode::NOT_FOUND, "文件不存在或不在下载目录内").into_response();
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    match tower_http::services::ServeFile::new(&path).try_call(req).await {
+    // 每次读 4 MB（默认 64 KB）：PS5 上每次读开销大，少读几次。实测 Wi-Fi 下速度不变（卡在网络），有线网时才可能有差别
+    match tower_http::services::ServeFile::new(&path).with_buf_chunk_size(4 << 20).try_call(req).await {
         Ok(resp) if query.inline => resp.map(axum::body::Body::new),
         Ok(mut resp) => {
             let disposition = format!("attachment; filename*=UTF-8''{}", urlencoding::encode(&name));
