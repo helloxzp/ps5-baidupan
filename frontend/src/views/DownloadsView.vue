@@ -491,7 +491,7 @@
     <el-dialog
         v-model="localFolderDialog.visible"
         title="本地文件"
-        :width="isMobile ? '100%' : '90%'"
+        :width="isMobile ? '100%' : 'min(1000px, 90%)'"
         top="4vh"
         destroy-on-close
         class="local-folder-dialog"
