@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { getWebSocketClient } from '@/utils/websocket'
 import type { ApiResponse, FileEntry, ListDirectoryResponse, SortField, SortOrder } from './filesystem'
 
 const WEB_AUTH_ACCESS_TOKEN_KEY = 'web_auth_access_token'
@@ -96,12 +97,11 @@ export async function startExtract(path: string, password?: string): Promise<str
     return response.data.data
 }
 
+// 任务列表走 ws 查询（轮询频繁，不再每次发 HTTP 请求）；非 PS5 版没有的主题回 null
 export async function listArchiveJobs(): Promise<ArchiveJob[]> {
-    const response = await apiClient.get<ApiResponse<ArchiveJob[]>>('/archive/jobs')
-    if (response.data.code !== 0 || !response.data.data) {
-        throw new Error(response.data.message || '获取解压任务失败')
-    }
-    return response.data.data
+    const jobs = await getWebSocketClient().query<ArchiveJob[] | null>('archive_jobs')
+    if (!jobs) throw new Error('获取解压任务失败')
+    return jobs
 }
 
 export async function cancelArchiveJob(id: string): Promise<void> {
@@ -127,8 +127,7 @@ export interface PkgInstallJob {
 }
 
 export async function listPkgJobs(): Promise<PkgInstallJob[]> {
-    const response = await apiClient.get<ApiResponse<PkgInstallJob[]>>('/pkg/jobs')
-    return response.data.data || []
+    return (await getWebSocketClient().query<PkgInstallJob[] | null>('pkg_jobs')) || []
 }
 
 /** 成功表示系统已接受，安装在主机后台进行 */
@@ -253,8 +252,8 @@ export function startZip(source: string, dest: string, level: ZipLevel): Promise
     return call(apiClient.post('/local-files/zip', { source, dest, level }), '压缩失败')
 }
 
-export function listFileJobs(): Promise<FileJob[]> {
-    return call(apiClient.get('/local-files/jobs'), '获取任务失败')
+export async function listFileJobs(): Promise<FileJob[]> {
+    return (await getWebSocketClient().query<FileJob[] | null>('file_jobs')) || []
 }
 
 export async function cancelFileJob(id: string): Promise<void> {

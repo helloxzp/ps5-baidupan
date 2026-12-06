@@ -137,13 +137,22 @@
         <div v-for="j in extractJobs" v-show="!showOneTask || oneTaskKey === `ex${j.id}`" :key="j.id" class="upload-item">
           <span class="upload-name" :title="j.archive">解压 {{ baseName(j.archive) }}</span>
           <el-progress
-              :percentage="j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
+              :percentage="j.status === 'done' ? 100 : j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
+              :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
+              :show-text="j.status !== 'done'"
               :stroke-width="6"
               class="upload-progress"
           />
           <div class="task-tail">
-            <span class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
-            <el-button size="small" type="danger" @click="handleExtract({ path: j.archive, name: baseName(j.archive) } as FileEntry)">取消</el-button>
+            <template v-if="j.status === 'running'">
+              <span class="task-speed">{{ speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
+              <el-button size="small" type="danger" @click="handleExtract({ path: j.archive, name: baseName(j.archive) } as FileEntry)">取消</el-button>
+            </template>
+            <el-button v-else-if="j.status === 'done'" size="small" type="success" @click="dropFinished(j.id)">完成</el-button>
+            <template v-else>
+              <span class="upload-error">{{ j.error || '解压失败' }}</span>
+              <el-button size="small" @click="dropFinished(j.id)">关闭</el-button>
+            </template>
           </div>
         </div>
       </div>
@@ -781,7 +790,10 @@ function speedText(id: string, done: number, total: number): string {
   return total > done ? `${formatFileSize(v)}/s · 剩余 ${formatETA(total - done, v)}` : `${formatFileSize(v)}/s`
 }
 
-const extractJobs = computed(() => Object.values(extracting))
+// 结束的解压留在任务栏：成功的 3 秒后自己消失（同安装），失败的留着看原因，点「关闭」移走
+const finishedExtracts = ref<ArchiveJob[]>([])
+const extractJobs = computed(() => [...Object.values(extracting), ...finishedExtracts.value])
+const dropFinished = (id: string) => { finishedExtracts.value = finishedExtracts.value.filter(j => j.id !== id) }
 const taskCount = computed(() => uploads.value.length + pasteJobs.value.length + extractJobs.value.length + shownInstalls.value.length)
 const runningCount = computed(() =>
   uploads.value.filter(u => !u.done && !u.error).length +
@@ -803,6 +815,8 @@ async function pollInstalls() {
   for (const j of installJobs.value) {
     if (j.status === 'running') sampleSpeed(j)
     else delete speeds[j.id]
+    // 装好的显示 3 秒「完成」后自己消失，不用再点
+    if (j.status === 'done' && !dismissed.has(j.id)) setTimeout(() => dismissed.add(j.id), 3000)
   }
   if (!installJobs.value.some(j => j.status === 'running')) {
     clearInterval(installTimer)
@@ -828,7 +842,7 @@ const oneTaskKey = computed(() => {
   const all = [
     ...uploads.value.map(u => ({ key: `up${u.id}`, running: !u.done && !u.error })),
     ...pasteJobs.value.map(j => ({ key: `op${j.id}`, running: j.status === 'running' })),
-    ...extractJobs.value.map(j => ({ key: `ex${j.id}`, running: true })),
+    ...extractJobs.value.map(j => ({ key: `ex${j.id}`, running: j.status === 'running' })),
     ...shownInstalls.value.map(j => ({ key: `in${j.id}`, running: j.status === 'running' })),
   ]
   return (all.find(t => t.running) ?? all[0])?.key ?? ''
@@ -886,6 +900,8 @@ async function finishJob(path: string, job: ArchiveJob) {
   const name = path.split(PATH_SEPARATOR_RE).pop() || path
   if (job.status === 'done') {
     ElMessage.success(`已解压到 ${job.dest?.split(PATH_SEPARATOR_RE).pop()}`)
+    finishedExtracts.value.push(job)
+    setTimeout(() => dropFinished(job.id), 3000)
     refreshFileList()
   } else if (job.status === 'cancelled') {
     ElMessage.info('已取消解压')
@@ -900,6 +916,7 @@ async function finishJob(path: string, job: ArchiveJob) {
     } catch { /* 不解压了 */ }
   } else {
     ElMessage.error(job.error || '解压失败')
+    finishedExtracts.value.push(job)
   }
 }
 
@@ -1345,8 +1362,12 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
 }
 
 .task-speed {
-  flex-shrink: 0;
-  min-width: 80px;
+  /* 窗口窄时速度文字省略，不能挤出去盖住进度条 */
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   text-align: right;
   font-size: 12px;
   color: var(--el-text-color-secondary);
@@ -1621,7 +1642,8 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   }
 
   .upload-progress {
-    flex: 0 0 40%;
+    flex: 0 1 40%;
+    min-width: 80px;
   }
 
   /* 速度、取消、出错信息放一组，和名字等宽，进度条才在正中 */
@@ -1632,6 +1654,11 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
     align-items: center;
     justify-content: flex-end;
     gap: 12px;
+    overflow: hidden;
+
+    .el-button {
+      flex-shrink: 0;
+    }
   }
 
   .upload-error {
@@ -1781,6 +1808,30 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
 }
 
 .is-mobile {
+  /* 手机上一行放不下：名字占第一行，进度条和速度、按钮放第二行 */
+  .upload-list {
+    padding: 8px 12px;
+
+    .upload-item {
+      flex-wrap: wrap;
+      row-gap: 4px;
+    }
+
+    .upload-name {
+      flex: 1 1 100%;
+    }
+
+    .upload-progress {
+      flex: 1 1 0;
+      min-width: 60px;
+    }
+
+    .task-tail {
+      flex: 0 1 auto;
+      max-width: 60%;
+    }
+  }
+
   .breadcrumb-bar {
     padding: 12px 16px;
     flex-wrap: wrap;

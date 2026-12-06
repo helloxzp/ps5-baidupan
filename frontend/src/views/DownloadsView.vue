@@ -914,7 +914,6 @@ function updateAutoRefresh() {
   // 🔥 如果 WebSocket 已连接，不使用轮询（由 WebSocket 推送更新）
   if (wsConnected.value) {
     if (refreshPoller.isRunning()) {
-      console.log('[DownloadsView] WebSocket 已连接，停止轮询')
       refreshPoller.stop()
     }
     return
@@ -924,7 +923,6 @@ function updateAutoRefresh() {
   // 有活跃任务 或 初始加载尚未成功时，启动或保持定时刷新
   if (hasActiveTasks.value || !initialLoadDone) {
     if (!refreshPoller.isRunning()) {
-      console.log('[DownloadsView] WebSocket 未连接，启动轮询模式，活跃任务数:', activeCount.value)
       refreshPoller.start()
     }
   } else {
@@ -1007,11 +1005,11 @@ async function handleDelete(item: DownloadItemFromBackend) {
     // 标记为正在删除
     deletingIds.value.add(item.id!)
 
-    // 文件夹删除需要显示加载提示（因为需要等待所有分片停止）
+    // 文件夹删除需要显示加载提示（要等这个文件夹的子任务停下、删文件）
     let loadingInstance: any = null
     if (item.type === 'folder') {
       loadingInstance = ElMessage({
-        message: '正在安全停止所有下载任务，请稍候...',
+        message: '正在停止该文件夹的下载并删除，请稍候...',
         type: 'info',
         duration: 0, // 不自动关闭
         showClose: false,
@@ -1226,16 +1224,15 @@ async function showFolderDetail(item: DownloadItemFromBackend) {
 
   // 🔥 订阅新文件夹子任务事件（保持主列表订阅，因为弹窗时主列表仍然可见）
   wsClient.subscribe([`download:${item.id}`])
-  console.log('[DownloadsView] 订阅文件夹子任务:', item.id)
 
   await refreshFolderDetail()
 
-  // 启动文件夹详情自动刷新定时器
-  startFolderDetailTimer()
+  // ws 连着时靠推送更新，断开时才轮询（连接状态变化时会自动切换）
+  if (!wsConnected.value) startFolderDetailTimer()
 }
 
 // 启动文件夹详情定时器
-// 🔥 修复：即使 WebSocket 已连接，也要启用轮询（2秒一次）
+// 只在 WebSocket 断开时用（2 秒一次），连着时靠推送
 // 用于修正子任务状态，因为借用位暂停时可能没有收到 WebSocket 消息
 function startFolderDetailTimer() {
   // 🔥 只清理定时器，不取消订阅（订阅由 showFolderDetail 和 stopFolderDetailTimer 管理）
@@ -1246,7 +1243,6 @@ function startFolderDetailTimer() {
 
   // 🔥 启用轮询，3秒间隔，用于修正状态
   const interval = 2000
-  console.log('[DownloadsView] 启动文件夹详情轮询，间隔:', interval, 'ms, wsConnected:', wsConnected.value)
   folderDetailTimer = window.setInterval(() => {
     if (folderDetailDialog.value.visible) {
       refreshFolderDetail()
@@ -1268,7 +1264,6 @@ function stopFolderDetailTimer(alsoUnsubscribe = true) {
   if (alsoUnsubscribe && folderId) {
     const wsClient = getWebSocketClient()
     wsClient.unsubscribe([`download:${folderId}`])
-    console.log('[DownloadsView] 取消文件夹子任务订阅:', folderId)
   }
 }
 
@@ -1882,7 +1877,6 @@ function setupWebSocketSubscriptions() {
     const wasConnected = wsConnected.value
     wsConnected.value = state === 'connected'
 
-    console.log('[DownloadsView] WebSocket 状态变化:', state, ', 是否连接:', wsConnected.value)
 
     // 🔥 任何状态变化都检查轮询策略（包括 connecting 状态）
     updateAutoRefresh()
@@ -1904,7 +1898,6 @@ function setupWebSocketSubscriptions() {
   // 确保连接
   connectWebSocket()
 
-  console.log('[DownloadsView] WebSocket 订阅已设置')
 }
 
 // 🔥 清理 WebSocket 订阅
@@ -1926,7 +1919,6 @@ function cleanupWebSocketSubscriptions() {
     unsubscribeConnectionState()
     unsubscribeConnectionState = null
   }
-  console.log('[DownloadsView] WebSocket 订阅已清理')
 }
 
 // 组件挂载时加载任务列表

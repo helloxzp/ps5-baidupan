@@ -175,19 +175,12 @@ const CLOUD_DL_SUBSCRIPTION = 'cloud_dl'
 function handleCloudDlEvent(rawEvent: any, options: UseCloudDlWebSocketOptions): void {
   // 验证事件类型
   if (!rawEvent || typeof rawEvent.event_type !== 'string') {
-    console.warn('[CloudDl WS] 收到无效事件:', rawEvent)
     return
   }
 
   const event = rawEvent as CloudDlEvent
 
   // 记录事件
-  console.log(
-      `📡 [CloudDl WS] 事件类型=${event.event_type} | 任务ID=${
-          'task_id' in event ? event.task_id : 'N/A'
-      }`,
-      event
-  )
 
   // 调用通用事件回调
   if (options.onEvent) {
@@ -222,7 +215,6 @@ function handleCloudDlEvent(rawEvent: any, options: UseCloudDlWebSocketOptions):
 
     default:
       // 处理未知事件类型
-      console.warn('[CloudDl WS] 未知事件类型:', (event as any).event_type)
   }
 }
 
@@ -295,11 +287,9 @@ export function useCloudDlWebSocket(
    */
   function subscribe(): void {
     if (isSubscribed.value) {
-      console.log('[CloudDl WS] 已订阅，跳过')
       return
     }
 
-    console.log('[CloudDl WS] 订阅离线下载事件')
 
     // 确保 WebSocket 已连接
     if (!wsClient.isConnected()) {
@@ -320,11 +310,9 @@ export function useCloudDlWebSocket(
    */
   function unsubscribe(): void {
     if (!isSubscribed.value) {
-      console.log('[CloudDl WS] 未订阅，跳过')
       return
     }
 
-    console.log('[CloudDl WS] 取消订阅离线下载事件')
 
     // 取消订阅 cloud_dl 主题
     wsClient.unsubscribe([CLOUD_DL_SUBSCRIPTION])
@@ -347,19 +335,15 @@ export function useCloudDlWebSocket(
    */
   async function refresh(): Promise<CloudDlTaskInfo[]> {
     if (isRefreshing.value) {
-      console.log('[CloudDl WS] 正在刷新中，跳过')
       return []
     }
 
     isRefreshing.value = true
-    console.log('[CloudDl WS] 手动刷新任务列表')
 
     try {
       const response = await apiRefreshTasks()
-      console.log('[CloudDl WS] 刷新成功，共', response.tasks.length, '个任务')
       return response.tasks
     } catch (error) {
-      console.error('[CloudDl WS] 刷新失败:', error)
       throw error
     } finally {
       isRefreshing.value = false
@@ -372,11 +356,9 @@ export function useCloudDlWebSocket(
   function setupConnectionStateListener(): void {
     connectionStateUnsubscribe = wsClient.onConnectionStateChange((state) => {
       connectionState.value = state
-      console.log('[CloudDl WS] 连接状态变化:', state)
 
       // 重连后自动恢复订阅
       if (state === 'connected' && isSubscribed.value) {
-        console.log('[CloudDl WS] 重连后恢复订阅')
         wsClient.subscribe([CLOUD_DL_SUBSCRIPTION])
       }
     })

@@ -276,6 +276,12 @@ async fn upload_summary(app_state: &AppState) -> TransferSummary {
     aggregate(&units)
 }
 
+/// 当前摘要（WebSocket 推送用）
+pub async fn current(app_state: &AppState) -> TasksSummary {
+    let (download, upload) = tokio::join!(download_summary(app_state), upload_summary(app_state));
+    TasksSummary { download, upload }
+}
+
 /// GET /api/v1/tasks/summary
 /// 上传/下载进度摘要（跨账号聚合，口径同列表页）
 pub async fn get_tasks_summary(

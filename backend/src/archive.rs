@@ -679,7 +679,15 @@ fn unpack_rar(
         let reader = fs::File::open(&out)?;
         unsafe { bdps5_set_far_fd(std::os::fd::AsRawFd::as_raw_fd(&reader)) };
         let (next, written) = write_behind(file, |sink| {
-            header.process_to(sink, &p.cancel)
+            header.process_to(
+                |data| {
+                    // 进度在整个文件写完后才加（显示时读文件当前大小），这里每块都记一次活动：
+                    // 解一个几十 GB 的文件要好几分钟，不记的话中途会被当成没有任务，防待机休眠失效
+                    crate::downloader::scheduler::TRANSFER_ROUNDS.fetch_add(1, Ordering::Relaxed);
+                    sink(data)
+                },
+                &p.cancel,
+            )
         });
         unsafe { bdps5_set_far_fd(-1) };
         *p.current.lock().unwrap() = None;

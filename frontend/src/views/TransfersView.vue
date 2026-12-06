@@ -404,7 +404,6 @@ function updateAutoRefresh() {
   // 🔥 如果 WebSocket 已连接，不使用轮询（由 WebSocket 推送更新）
   if (wsConnected.value) {
     if (refreshTimer) {
-      console.log('[TransfersView] WebSocket 已连接，停止轮询')
       clearInterval(refreshTimer)
       refreshTimer = null
     }
@@ -414,7 +413,6 @@ function updateAutoRefresh() {
   // 🔥 WebSocket 未连接时，回退到轮询模式
   if (hasActiveTasks.value) {
     if (!refreshTimer) {
-      console.log('[TransfersView] WebSocket 未连接，启动轮询模式，活跃任务数:', activeCount.value)
       refreshTimer = window.setInterval(() => {
         refreshTasks()
       }, 2000)
@@ -612,7 +610,6 @@ function setupWebSocketSubscriptions() {
     const wasConnected = wsConnected.value
     wsConnected.value = state === 'connected'
 
-    console.log('[TransfersView] WebSocket 状态变化:', state, ', 是否连接:', wsConnected.value)
 
     // 🔥 任何状态变化都检查轮询策略（包括 connecting 状态）
     updateAutoRefresh()
@@ -624,7 +621,6 @@ function setupWebSocketSubscriptions() {
   })
 
   connectWebSocket()
-  console.log('[TransfersView] WebSocket 订阅已设置')
 }
 
 // 🔥 清理 WebSocket 订阅
@@ -642,7 +638,6 @@ function cleanupWebSocketSubscriptions() {
     unsubscribeConnectionState()
     unsubscribeConnectionState = null
   }
-  console.log('[TransfersView] WebSocket 订阅已清理')
 }
 
 // 组件挂载

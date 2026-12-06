@@ -139,6 +139,10 @@ async fn handle_client_message(state: &AppState, connection_id: &str, text: &str
                 let pong = WsServerMessage::pong(Some(timestamp));
                 state.ws_manager.send_to(connection_id, pong);
             }
+            WsClientMessage::Query { id, topic } => {
+                let data = super::query::query(state, &topic).await;
+                state.ws_manager.send_to(connection_id, WsServerMessage::State { id, topic, data });
+            }
             WsClientMessage::RequestSnapshot => {
                 debug!("收到状态快照请求: {}", connection_id);
                 let snapshot = get_snapshot(state).await;

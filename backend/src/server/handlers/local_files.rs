@@ -62,8 +62,12 @@ pub async fn list_local_files(
         keyword: None,
     };
 
+    let listed = std::path::PathBuf::from(&req.path);
     match service.list_directory(&req) {
-        Ok(response) => Ok(Json(ApiResponse::success(response))),
+        Ok(response) => {
+            tokio::task::spawn_blocking(move || resume_leftover_deletes(&listed));
+            Ok(Json(ApiResponse::success(response)))
+        }
         Err(e) => {
             error!("列出本地文件失败: {}", e);
             Ok(Json(ApiResponse::error(500, format!("列出本地文件失败: {}", e))))
@@ -71,20 +75,45 @@ pub async fn list_local_files(
     }
 }
 
-/// 删文件夹：先改成隐藏名（原位置立刻空出来），再在后台删。PS5 上删一个文件要几毫秒，
-/// 几万个文件的文件夹要删好几分钟，不能让请求一直等着。改名失败就返回错误，什么都不删。
-// ponytail: 删到一半 payload 退出会留下 .xxx.deleting-…（下载目录里看不见，全盘模式能看见）
+/// 删文件夹：先改成隐藏名 `.__deleting-<纳秒>-<原名>`（原位置立刻空出来，列表里也看不见），再在后台删。
+/// PS5 上删一个文件要几毫秒，几万个文件的文件夹要删好几分钟，不能让请求一直等着。改名失败就返回错误，什么都不删。
 pub fn delete_in_background(dir: &std::path::Path) -> std::io::Result<()> {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let trash = dir.with_file_name(format!(".{name}.deleting-{nanos}"));
-    std::fs::rename(dir, &trash)?;
+    let trash_name = std::ffi::OsString::from(format!("{}{nanos}-{name}", crate::filesystem::DELETING_PREFIX));
+    let trash = dir.with_file_name(&trash_name);
+    crate::filesystem::DELETING.lock().unwrap().insert(trash_name.clone());
+    if let Err(e) = std::fs::rename(dir, &trash) {
+        crate::filesystem::DELETING.lock().unwrap().remove(&trash_name);
+        return Err(e);
+    }
+    spawn_remove(trash, trash_name);
+    Ok(())
+}
+
+fn spawn_remove(trash: std::path::PathBuf, trash_name: std::ffi::OsString) {
     std::thread::spawn(move || {
-        if let Err(e) = std::fs::remove_dir_all(&trash) {
+        let r = if trash.is_dir() { std::fs::remove_dir_all(&trash) } else { std::fs::remove_file(&trash) };
+        if let Err(e) = r {
             error!("后台删除失败 {}: {}", trash.display(), e);
         }
+        crate::filesystem::DELETING.lock().unwrap().remove(&trash_name);
     });
-    Ok(())
+}
+
+/// 接着删 `dir` 里删到一半的残骸（payload 中途退出留下的 `.__deleting-…`）
+fn resume_leftover_deletes(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(crate::filesystem::DELETING_PREFIX) {
+            continue;
+        }
+        if crate::filesystem::DELETING.lock().unwrap().insert(name.clone()) {
+            tracing::info!("接着删除上次没删完的 {}", entry.path().display());
+            spawn_remove(entry.path(), name);
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

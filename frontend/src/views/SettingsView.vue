@@ -1018,6 +1018,19 @@
                     </div>
                     <div class="system-action">
                       <div>
+                        <div class="system-action-title">待机休眠模式</div>
+                        <div class="system-action-desc">
+                          仅 PS5 版：按电源键待机后主机是否先不休眠。永不：程序一直运行，网页随时能打开；自动：有下载、上传或解压时不休眠，做完再休眠；关闭：照常休眠。需要在 PS5「设置 → 省电 → 待机模式中可用的功能」里打开「保持网络连接」；只支持内置存储，USB 设备在待机时会断开
+                        </div>
+                      </div>
+                      <el-select v-model="formData.server.standby_mode" style="width: 120px; flex-shrink: 0">
+                        <el-option label="永不" value="never" />
+                        <el-option label="自动" value="auto" />
+                        <el-option label="关闭" value="off" />
+                      </el-select>
+                    </div>
+                    <div class="system-action">
+                      <div>
                         <div class="system-action-title">清除日志</div>
                         <div class="system-action-desc">
                           删除旧的日志文件，并清空当前日志

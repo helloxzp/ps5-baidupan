@@ -35,6 +35,8 @@ pub enum WsClientMessage {
         /// 要取消订阅的模式列表
         subscriptions: Vec<String>,
     },
+    /// 查询一次状态（原来走 HTTP 轮询的数据），服务端回一条 `state`，id 原样带回
+    Query { id: u64, topic: String },
 }
 
 /// 服务端发送给客户端的消息
@@ -114,6 +116,13 @@ pub enum WsServerMessage {
         /// 事件内容
         #[serde(flatten)]
         event: BudgetEvent,
+    },
+    /// `query` 的回复，格式统一为 `{type:"state", id, topic, data}`；不认识的 topic 时 data 为 null。
+    /// topic：task_summary（侧边栏进度）/ archive_jobs / pkg_jobs / file_jobs（本地文件页任务）
+    State {
+        id: u64,
+        topic: String,
+        data: serde_json::Value,
     },
 }
 

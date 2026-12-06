@@ -4199,20 +4199,9 @@ impl FolderDownloadManager {
                 warn!("删除文件夹子任务 {} 失败: {:#}", task.id, e);
             }
         }
-        info!("所有子任务已删除，等待分片物理释放...");
-
-        // 3. 等待分片物理释放（文件句柄关闭、flush 完成）
-        // 因为分片下载是异步的 tokio::spawn，删除任务后它们仍在运行
-        // 需要等待它们检测到 cancellation_token 并退出
-        //
-        // 关键等待时间：
-        // - 分片检测取消：即时（每次写入都检查）
-        // - 文件 flush：最多几秒（取决于磁盘速度和缓冲区大小）
-        // - 文件句柄释放：flush 完成后立即释放
-        //
-        // 保守估计：等待 3 秒足够（HDD 最慢情况）
-        tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
-        info!("分片物理释放完成");
+        // 不再固定等 3 秒：delete_task 里的 cancel_task_and_wait 已经等到该子任务的分片线程全部退出
+        // （文件句柄随之关闭）；万一临时文件还没删掉，下面 retry_remove_temp_files 会补删。
+        info!("文件夹 {} 的子任务已全部停止并删除", folder_id);
 
         // 4. 删除文件：只删本次文件夹下载产生的文件，不删整个目录。
         //    本地目录里可能有用户自己的文件（同名目录事先已存在、下载期间放入、

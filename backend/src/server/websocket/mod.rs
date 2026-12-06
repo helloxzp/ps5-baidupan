@@ -5,6 +5,7 @@
 mod handler;
 pub mod manager;
 mod message;
+mod query;
 
 pub use handler::handle_websocket;
 pub use manager::{WebSocketManager, PendingEvent, MAX_PENDING_EVENTS_PER_CONNECTION};

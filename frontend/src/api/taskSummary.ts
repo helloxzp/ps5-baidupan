@@ -1,7 +1,4 @@
-import { createApiClient } from './client'
-
-// 菜单进度是后台轮询，失败时静默，避免断网时每隔几秒弹一次错误
-const summaryClient = createApiClient({ timeout: 10_000, showErrorMessage: false })
+import { getWebSocketClient } from '@/utils/websocket'
 
 /**
  * 单个方向（上传或下载）的进度摘要，口径见后端 `task_summary.rs`：
@@ -34,5 +31,6 @@ export interface TasksSummary {
 }
 
 export async function getTasksSummary(): Promise<TasksSummary> {
-  return summaryClient.get('/tasks/summary')
+  // 走 ws 查询（失败时静默，store 下一轮再试）
+  return getWebSocketClient().query<TasksSummary>('task_summary')
 }

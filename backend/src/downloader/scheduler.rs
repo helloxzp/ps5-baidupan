@@ -21,6 +21,10 @@ use tracing::{debug, error, info, warn};
 /// 有活跃下载/上传任务的调度轮数；只增不减（两个调度器都会加）。PS5 版据此判断"正在传输"，传输期间阻止主机自动待机。
 pub static TRANSFER_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 配置 server.standby_mode 的当前值：0 关闭、1 自动、2 永不休眠
+/// （PS5 版的待机保持线程读它，不碰异步的配置锁）
+pub static STANDBY_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
 /// 🔥 并发环境变化事件
 ///
 /// 活跃下载任务数变化意味着「每个任务能分到多少带宽」这件事整体改变了，
@@ -1291,7 +1295,7 @@ impl ChunkScheduler {
             }
 
             // 🔥 Budget acquire — 必须在 slot_pool.acquire 之前获取
-            // budget permit，释放也必须晚于 slot（drop 顺序天然满足：_budget_permit 在 _slot 之后 drop）
+            // budget permit，释放也必须晚于 slot（分片下载完、slot_pool.release 之后显式 drop）
             //
             // 用 `task_uid` 而非 `scheduler_uid`。
             // scheduler_uid 是 `Uid::default()` 占位，task_uid 才是 effective owner，
@@ -1309,7 +1313,7 @@ impl ChunkScheduler {
             //   3. 任务级 active 计数归零
             // 否则该分片会永远卡在 downloading=true、active_count 永不归零，任务永久卡死，
             // 同时绕过 BudgetScheduler 直接走本地 `slot_pool.acquire()` 是结构性破口。
-            let _budget_permit: crate::downloader::budget_scheduler::ChunkPermit = match tokio::select! {
+            let budget_permit: crate::downloader::budget_scheduler::ChunkPermit = match tokio::select! {
                 biased;
                 _ = task_info.cancellation_token.cancelled() => None,
                 permit = budget_scheduler.acquire_chunk_permit(
@@ -1388,6 +1392,9 @@ impl ChunkScheduler {
 
             // 归还槽位到池中
             slot_pool.release(slot_id);
+            // 下载名额也在这里还：后面的持久化要抢 pm 锁，删除任务等操作长时间占着这把锁时，
+            // 拿着名额排队会让所有任务都拿不到名额、整体停下来
+            drop(budget_permit);
 
             info!("[分片线程{}] 分片 #{} 释放线程资源", slot_id, chunk_index);
 

@@ -754,7 +754,14 @@ export interface WsClientUnsubscribe {
   subscriptions: string[]
 }
 
-export type WsClientMessage = WsClientPing | WsClientRequestSnapshot | WsClientSubscribe | WsClientUnsubscribe
+/** 查询一次状态，topic：task_summary / archive_jobs / pkg_jobs / file_jobs */
+export interface WsClientQuery {
+  type: 'query'
+  id: number
+  topic: string
+}
+
+export type WsClientMessage = WsClientPing | WsClientRequestSnapshot | WsClientSubscribe | WsClientUnsubscribe | WsClientQuery
 
 export interface WsServerPong {
   type: 'pong'
@@ -812,7 +819,16 @@ export interface WsServerUnsubscribeSuccess {
   subscriptions: string[]
 }
 
+/** query 的回复（统一格式）：data 和对应 HTTP 接口的 data 一样 */
+export interface WsServerState {
+  type: 'state'
+  id: number
+  topic: string
+  data: unknown
+}
+
 export type WsServerMessage =
+    | WsServerState
     | WsServerPong
     | WsServerEvent
     | WsServerEventBatch

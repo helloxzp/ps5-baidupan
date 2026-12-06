@@ -377,7 +377,6 @@ function updateAutoRefresh() {
   // 🔥 如果 WebSocket 已连接，不使用轮询（由 WebSocket 推送更新）
   if (wsConnected.value) {
     if (refreshPoller.isRunning()) {
-      console.log('[UploadsView] WebSocket 已连接，停止轮询')
       refreshPoller.stop()
     }
     return
@@ -387,7 +386,6 @@ function updateAutoRefresh() {
   // 有活跃任务 或 初始加载尚未成功时，启动或保持定时刷新
   if (hasActiveTasks.value || !initialLoadDone) {
     if (!refreshPoller.isRunning()) {
-      console.log('[UploadsView] WebSocket 未连接，启动轮询模式，活跃任务数:', activeCount.value)
       refreshPoller.start()
     }
   } else {
@@ -718,7 +716,6 @@ function setupWebSocketSubscriptions() {
     const wasConnected = wsConnected.value
     wsConnected.value = state === 'connected'
 
-    console.log('[UploadsView] WebSocket 状态变化:', state, ', 是否连接:', wsConnected.value)
 
     // 🔥 任何状态变化都检查轮询策略（包括 connecting 状态）
     updateAutoRefresh()
@@ -730,7 +727,6 @@ function setupWebSocketSubscriptions() {
   })
 
   connectWebSocket()
-  console.log('[UploadsView] WebSocket 订阅已设置')
 }
 
 // 🔥 清理 WebSocket 订阅
@@ -748,7 +744,6 @@ function cleanupWebSocketSubscriptions() {
     unsubscribeConnectionState()
     unsubscribeConnectionState = null
   }
-  console.log('[UploadsView] WebSocket 订阅已清理')
 }
 
 // 多账号切换处理器

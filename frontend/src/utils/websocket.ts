@@ -59,6 +59,9 @@ class WebSocketClient {
   private accountListeners: Set<AccountEventCallback> = new Set()
   private budgetListeners: Set<BudgetEventCallback> = new Set()
   private snapshotListeners: Set<SnapshotCallback> = new Set()
+  /** 等待 state 回复的查询：id → resolve */
+  private pendingQueries: Map<number, (data: any) => void> = new Map()
+  private querySeq = 0
   private connectionStateListeners: Set<ConnectionStateCallback> = new Set()
 
   // 连接 ID
@@ -102,20 +105,17 @@ class WebSocketClient {
    */
   public connect(): void {
     if (this.connectionState !== 'disconnected') {
-      console.log('[WS] 已连接或正在连接，跳过')
       return
     }
 
     this.setConnectionState('connecting')
     const url = this.getWsUrl()
     // 日志里不打印令牌
-    console.log('[WS] 正在连接:', url.split('?')[0])
 
     try {
       this.ws = new WebSocket(url)
       this.setupEventHandlers()
     } catch (error) {
-      console.error('[WS] 创建连接失败:', error)
       this.scheduleReconnect()
     }
   }
@@ -124,7 +124,6 @@ class WebSocketClient {
    * 断开连接
    */
   public disconnect(): void {
-    console.log('[WS] 主动断开连接')
     this.stopHeartbeat()
     this.cancelReconnect()
 
@@ -142,7 +141,6 @@ class WebSocketClient {
   private setConnectionState(state: ConnectionState): void {
     if (this.connectionState !== state) {
       this.connectionState = state
-      console.log('[WS] 状态变更:', state)
       this.connectionStateListeners.forEach((cb) => cb(state))
     }
   }
@@ -154,7 +152,6 @@ class WebSocketClient {
     if (!this.ws) return
 
     this.ws.onopen = () => {
-      console.log('[WS] 连接成功')
       this.reconnectAttempt = 0
       this.setConnectionState('connected')
       this.startHeartbeat()
@@ -162,7 +159,6 @@ class WebSocketClient {
       // 🔥 连接成功后自动恢复订阅
       if (this.currentSubscriptions.size > 0) {
         const subscriptions = Array.from(this.currentSubscriptions)
-        console.log('[WS] 恢复订阅:', subscriptions)
         this.send({
           type: 'subscribe',
           subscriptions,
@@ -171,7 +167,6 @@ class WebSocketClient {
     }
 
     this.ws.onclose = (event) => {
-      console.log('[WS] 连接关闭:', event.code, event.reason)
       this.stopHeartbeat()
       this.setConnectionState('disconnected')
 
@@ -182,7 +177,6 @@ class WebSocketClient {
     }
 
     this.ws.onerror = (error) => {
-      console.error('[WS] 连接错误:', error)
     }
 
     this.ws.onmessage = (event) => {
@@ -200,7 +194,6 @@ class WebSocketClient {
       switch (message.type) {
         case 'connected':
           this.connectionId = message.connection_id
-          console.log('[WS] 连接 ID:', this.connectionId)
           break
 
         case 'pong':
@@ -216,38 +209,25 @@ class WebSocketClient {
           break
 
         case 'snapshot':
-          console.log(
-              '[WS] 收到状态快照',
-              {
-                downloads: message.downloads?.length ?? 0,
-                uploads: message.uploads?.length ?? 0,
-                transfers: message.transfers?.length ?? 0,
-                folders: message.folders?.length ?? 0,
-                accounts: message.accounts?.length ?? 0,
-                active_uid: message.active_uid ?? null,
-                readonly_mode: message.readonly_mode ?? false,
-              },
-          )
           this.snapshotListeners.forEach((cb) => cb(message))
           break
 
         case 'error':
-          console.error('[WS] 服务端错误:', message.code, message.message)
           break
 
         case 'subscribe_success':
-          console.log('[WS] 订阅成功:', (message as any).subscriptions)
           break
 
         case 'unsubscribe_success':
-          console.log('[WS] 取消订阅成功:', (message as any).subscriptions)
           break
 
         default:
-          console.warn('[WS] 未知消息类型:', message)
+          if (message.type === 'state') {
+            this.pendingQueries.get(message.id)?.(message.data)
+            this.pendingQueries.delete(message.id)
+          }
       }
     } catch (error) {
-      console.error('[WS] 解析消息失败:', error, data)
     }
   }
 
@@ -260,12 +240,6 @@ class WebSocketClient {
     // 🔥 记录接收到的事件
     // 后端事件 payload 是内部 tag 枚举，判别字段为 `type`（如 diff_detected /
     // item_progress / progress），此前误读 `event_type` 导致日志恒为 undefined。
-    console.log(
-        `📡 [WS接收] 类别=${category} | 事件=${(event.event as any).type} | 任务=${
-            (event.event as any).task_id || (event.event as any).folder_id || 'unknown'
-        } | 事件ID=${event.event_id} | 时间戳=${event.timestamp}`,
-        event
-    )
 
     switch (category) {
       case 'download':
@@ -300,7 +274,6 @@ class WebSocketClient {
         )
         break
       default:
-        console.warn('[WS] 未知事件类别:', category)
     }
   }
 
@@ -323,7 +296,6 @@ class WebSocketClient {
     this.heartbeatTimer = setInterval(() => {
       // 检查超时
       if (Date.now() - this.lastPongTime > HEARTBEAT_TIMEOUT) {
-        console.warn('[WS] 心跳超时，重新连接')
         this.ws?.close(4000, 'Heartbeat timeout')
         return
       }
@@ -355,7 +327,6 @@ class WebSocketClient {
     const delay = RECONNECT_DELAYS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS.length - 1)]
     this.reconnectAttempt++
 
-    console.log(`[WS] ${delay / 1000} 秒后重连 (第 ${this.reconnectAttempt} 次)`)
 
     this.reconnectTimer = setTimeout(() => {
       this.connect()
@@ -446,6 +417,28 @@ class WebSocketClient {
   }
 
   /**
+   * 通过 ws 查询一次状态（原来走 HTTP 轮询的接口）：发 `{type:'query', id, topic}`，
+   * 等服务端回 `{type:'state', id, topic, data}`。没连上时先连，5 秒连不上或 10 秒没回复就报错。
+   */
+  public async query<T>(topic: string): Promise<T> {
+    if (!this.isConnected()) {
+      this.connect()
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { off(); reject(new Error('WebSocket 未连接')) }, 5000)
+        const off = this.onConnectionStateChange((state) => {
+          if (state === 'connected') { clearTimeout(timer); off(); resolve() }
+        })
+      })
+    }
+    const id = ++this.querySeq
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => { this.pendingQueries.delete(id); reject(new Error('查询超时')) }, 10000)
+      this.pendingQueries.set(id, (data) => { clearTimeout(timer); resolve(data as T) })
+      this.send({ type: 'query', id, topic })
+    })
+  }
+
+  /**
    * 订阅多账号配额事件。
    *
    * 订阅名（服务端）应为 `budget:*`；调用方需自行 `subscribe(['budget:*'])`。
@@ -500,7 +493,6 @@ class WebSocketClient {
   public subscribe(subscriptions: string[]): void {
     subscriptions.forEach(sub => this.currentSubscriptions.add(sub))
     if (this.isConnected()) {
-      console.log('[WS] 发送订阅:', subscriptions)
       this.send({
         type: 'subscribe',
         subscriptions,
@@ -514,7 +506,6 @@ class WebSocketClient {
   public unsubscribe(subscriptions: string[]): void {
     subscriptions.forEach(sub => this.currentSubscriptions.delete(sub))
     if (this.isConnected()) {
-      console.log('[WS] 发送取消订阅:', subscriptions)
       this.send({
         type: 'unsubscribe',
         subscriptions,

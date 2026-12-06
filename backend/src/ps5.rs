@@ -226,12 +226,17 @@ pub unsafe extern "C" fn __wrap_connect(
     __real_connect(fd, addr, len)
 }
 
-// Rest mode freezes or kills the payload. While downloads or uploads run, tick the system
-// power timer every 30 s, as input would (BDpan's keepAwake does the same); with
-// no transfer the console sleeps on its own schedule.
+// While downloads or uploads run, tick the system power timer every 30 s, as input would
+// (BDpan's keepAwake does the same); with no transfer the console sleeps on its own schedule.
+// After the power button the console first sits in MAIN_ON_STANDBY (state 500, the payload
+// still runs) for ~10 s, then suspends (300). While transferring we ask the system to keep it
+// in 500 (sceSystemStateMgrRequestToKeepMainOnStandby, renewed every 5 s under two alternating
+// names); needs "Stay connected to the Internet" in rest mode for the network to stay up.
 #[link(name = "SceSystemService")]
 extern "C" {
     fn sceSystemServicePowerTick() -> libc::c_int;
+    /// 请求待机时让主处理器保持在 MAIN_ON_STANDBY，参数是请求的名字；请求会自己过期，要定时续
+    fn sceSystemStateMgrRequestToKeepMainOnStandby(name: *const libc::c_char) -> libc::c_int;
 }
 
 // Sony's malloc keeps freed memory and has no trim for the main heap: after a download
@@ -326,27 +331,52 @@ fn log_heap(when: &str) {
 
 fn keep_awake_while_transferring() {
     use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    // 两个名字轮换：续一个请求时另一个仍然有效，中间不会断档
+    const NAMES: [&std::ffi::CStr; 2] = [c"baidu-ps5 A", c"baidu-ps5 B"];
     let rounds = &baidu_netdisk_rust::downloader::scheduler::TRANSFER_ROUNDS;
     std::thread::spawn(move || {
         let mut last = rounds.load(Ordering::Relaxed);
-        let mut reported = false;
+        let mut last_change = Instant::now() - Duration::from_secs(3600);
+        let mut last_tick = Instant::now() - Duration::from_secs(3600);
+        let mut last_keep = Instant::now() - Duration::from_secs(3600);
+        let mut next_name = 0;
         let mut active = false;
+        let mut last_ret = None;
         log_heap("启动");
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(1));
             let now = rounds.load(Ordering::Relaxed);
-            if now == last {
-                if std::mem::take(&mut active) {
-                    log_heap("传输结束");
-                }
-                continue;
+            if now != last {
+                last = now;
+                last_change = Instant::now();
             }
-            active = true;
-            last = now;
-            let result = unsafe { sceSystemServicePowerTick() };
-            if !reported {
-                reported = true;
-                tracing::info!("传输中，阻止自动待机: sceSystemServicePowerTick=0x{:08x}", result as u32);
+            // 30 秒内有过传输进度就算在传输
+            let busy = last_change.elapsed() < Duration::from_secs(30);
+            if busy {
+                active = true;
+                if last_tick.elapsed() >= Duration::from_secs(30) {
+                    last_tick = Instant::now();
+                    unsafe { sceSystemServicePowerTick() }; // 阻止自动待机
+                }
+            } else if std::mem::take(&mut active) {
+                log_heap("传输结束");
+            }
+            // 待机休眠模式：永不休眠 = 一直续请求；自动 = 有任务时续。不再续后请求自己过期，主机照常睡下
+            let keep = match baidu_netdisk_rust::downloader::scheduler::STANDBY_MODE.load(Ordering::Relaxed) {
+                2 => true,
+                1 => busy,
+                _ => false,
+            };
+            if last_keep.elapsed() >= Duration::from_secs(5) && keep {
+                last_keep = Instant::now();
+                let ret = unsafe { sceSystemStateMgrRequestToKeepMainOnStandby(NAMES[next_name].as_ptr()) };
+                next_name ^= 1;
+                if last_ret != Some(ret) {
+                    // 0 = 成功；0xffffffb2 = 这个固件没有这个功能
+                    tracing::info!("待机休眠模式: RequestToKeepMainOnStandby=0x{:08x}", ret as u32);
+                    last_ret = Some(ret);
+                }
             }
         }
     });
@@ -406,7 +436,14 @@ async fn listener_dead(
     }
     let mut failures = 0;
     loop {
-        let secs = config.read().await.server.listener_check_secs;
+        let (secs, keep) = {
+            let c = config.read().await;
+            (c.server.listener_check_secs, c.server.standby_mode)
+        };
+        // 顺带把「待机休眠模式」设置同步给待机保持线程（最多晚 5 秒生效）
+        use baidu_netdisk_rust::config::StandbyMode;
+        let mode = match keep { StandbyMode::Off => 0, StandbyMode::Auto => 1, StandbyMode::Never => 2 };
+        baidu_netdisk_rust::downloader::scheduler::STANDBY_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
         if secs == 0 {
             failures = 0;
             tokio::time::sleep(Duration::from_secs(5)).await;

@@ -664,6 +664,22 @@ pub struct ServerConfig {
     /// PS5：每隔多少秒自检一次监听端口，无响应就重新绑定（0 = 关闭）
     #[serde(default = "default_listener_check_secs")]
     pub listener_check_secs: u64,
+    /// PS5：待机休眠模式。never = 永不休眠（程序一直运行），auto = 有任务时不休眠，off = 关闭
+    #[serde(default)]
+    pub standby_mode: StandbyMode,
+}
+
+/// 按电源键待机后，主机要不要先停在「主处理器仍运行」的状态（见 ps5.rs）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StandbyMode {
+    /// 永不休眠：程序一直运行
+    Never,
+    /// 有下载 / 上传 / 解压时不休眠，做完再睡
+    #[default]
+    Auto,
+    /// 关闭：照常休眠
+    Off,
 }
 
 fn default_listener_check_secs() -> u64 {
@@ -1353,6 +1369,7 @@ impl Default for AppConfig {
                 port: 18888,
                 cors_origins: vec!["*".to_string()],
                 listener_check_secs: default_listener_check_secs(),
+                standby_mode: StandbyMode::Auto,
             },
             download: DownloadConfig {
                 download_dir,
