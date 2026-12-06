@@ -76,7 +76,6 @@
               v-if="row.uid !== authStore.activeUid"
               type="primary"
               size="small"
-              text
               :loading="busyUid === row.uid && busyAction === 'switch'"
               @click="switchTo(row.uid)"
           >
@@ -85,7 +84,6 @@
           <el-button
               type="danger"
               size="small"
-              text
               :loading="busyUid === row.uid && busyAction === 'delete'"
               @click="confirmDelete(row)"
           >
