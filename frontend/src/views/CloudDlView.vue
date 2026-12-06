@@ -33,12 +33,12 @@
     </div>
 
     <!-- PC端任务列表表格 -->
-    <div v-if="!isMobile" class="task-container">
+    <div v-if="!isMobile" v-loading="loading || isRefreshing" class="task-container">
       <el-empty
           v-if="!loading && displayedTasks.length === 0"
           description="暂无离线下载任务"
       />
-      <el-table v-else :data="displayedTasks" v-loading="loading || isRefreshing" style="width: 100%">
+      <el-table v-else :data="displayedTasks" style="width: 100%">
         <el-table-column prop="task_name" label="任务名称" min-width="200" show-overflow-tooltip />
         <el-table-column label="状态" width="120">
           <template #default="{ row }">
