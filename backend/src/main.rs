@@ -546,6 +546,7 @@ async fn run() -> anyhow::Result<()> {
         .route("/local-files/chmod", post(handlers::file_ops::chmod))
         .route("/local-files/hash", post(handlers::file_ops::hash))
         .route("/local-files/paste", post(handlers::file_ops::paste))
+        .route("/local-files/zip", post(handlers::file_ops::compress))
         .route("/local-files/jobs", get(handlers::file_ops::list_jobs))
         .route("/local-files/jobs/:id/cancel", post(handlers::file_ops::cancel_job))
         .route(

@@ -1,4 +1,4 @@
-//! 本地文件页的文件管理操作：新建文件夹、属性与权限、复制 / 移动（粘贴）、MD5 / CRC32。
+//! 本地文件页的文件管理操作：新建文件夹、属性与权限、复制 / 移动（粘贴）、压缩成 zip、MD5 / CRC32。
 //! 路径规则同 local_files（`?all=true` 为全盘模式）。耗时的粘贴和校验是后台任务，可查进度、可取消。
 
 use std::fs;
@@ -179,7 +179,7 @@ pub async fn chmod(State(state): State<AppState>, Query(scope): Query<Scope>, Js
 
 struct Job {
     id: String,
-    /// copy / move / md5 / crc32
+    /// copy / move / zip / md5 / crc32
     kind: &'static str,
     title: String,
     /// running / done / failed / cancelled
@@ -402,6 +402,93 @@ fn paste_all(sources: &[PathBuf], dest: &Path, moving: bool, p: &Progress) -> io
     Ok(dest.display().to_string())
 }
 
+// ---- 压缩成 zip ----
+
+#[derive(Deserialize)]
+pub struct ZipRequest {
+    /// 要压缩的文件或文件夹
+    source: String,
+    /// 生成的 zip 的完整路径
+    dest: String,
+    /// store（只打包）/ fast / normal / best
+    level: String,
+}
+
+pub async fn compress(State(state): State<AppState>, Query(scope): Query<Scope>, Json(req): Json<ZipRequest>) -> Json<ApiResponse<String>> {
+    let Some(src) = resolve(&state, &req.source, scope.all).await.filter(|p| p.parent().is_some()) else {
+        return err(404, format!("找不到: {}", req.source));
+    };
+    let dest = PathBuf::from(&req.dest);
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name().filter(|n| plain_name(&n.to_string_lossy()))) else {
+        return err(400, "保存路径不对");
+    };
+    let Some(dir) = resolve(&state, &dir.to_string_lossy(), scope.all).await.filter(|p| p.is_dir()) else {
+        return err(400, "保存位置不存在或不在下载目录内");
+    };
+    if !writable(&dir, false, scope.all) {
+        return err(403, READ_ONLY);
+    }
+    let dest = dir.join(name);
+    if dest.symlink_metadata().is_ok() {
+        return err(409, format!("已经有同名文件: {}", dest.display()));
+    }
+    if dest.starts_with(&src) {
+        return err(400, "不能把压缩包存到要压缩的文件夹里面");
+    }
+    let level = match req.level.as_str() {
+        "store" => None,
+        "fast" => Some(1),
+        "normal" => Some(6),
+        "best" => Some(9),
+        other => return err(400, format!("未知压缩级别: {other}")),
+    };
+    let title = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Json(ApiResponse::success(spawn_job("zip", title, move |p| {
+        zip_tree(&src, &dest, level, p).inspect_err(|_| {
+            let _ = fs::remove_file(&dest); // 失败或取消：删掉半截的压缩包
+        })
+    })))
+}
+
+/// 把 src（文件或整个文件夹，压缩包里以它的名字为顶层）压缩到 dest。level 为 None 时只打包不压缩。
+/// 符号链接跳过。
+fn zip_tree(src: &Path, dest: &Path, level: Option<i32>, p: &Progress) -> io::Result<String> {
+    use zip::write::FileOptions;
+    use zip::CompressionMethod;
+    p.total.store(tree_size(src), Ordering::Relaxed);
+    let base = src.parent().unwrap_or(Path::new("/"));
+    let file = fs::File::options().write(true).create_new(true).open(dest)?;
+    let mut zip = zip::ZipWriter::new(io::BufWriter::with_capacity(4 << 20, file));
+    let method = if level.is_some() { CompressionMethod::Deflated } else { CompressionMethod::Stored };
+    let mut buf = vec![0u8; 1 << 20];
+    for entry in walkdir::WalkDir::new(src).sort_by_file_name() {
+        let entry = entry?;
+        let name = entry.path().strip_prefix(base).unwrap_or(entry.path()).to_string_lossy().into_owned();
+        let meta = entry.metadata()?;
+        let opts = FileOptions::default()
+            .compression_method(method)
+            .compression_level(level)
+            .unix_permissions(meta.mode() & 0o7777)
+            .large_file(meta.len() >= u32::MAX as u64);
+        if entry.file_type().is_dir() {
+            zip.add_directory(name, opts)?;
+        } else if entry.file_type().is_file() {
+            zip.start_file(name, opts)?;
+            let mut from = fs::File::open(entry.path())?;
+            loop {
+                let n = from.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                zip.write_all(&buf[..n])?;
+                p.add(n as u64)?;
+            }
+        }
+    }
+    zip.finish()?.flush()?;
+    Ok(dest.display().to_string())
+}
+
 /// dest 下与 src 同名、但不和已有文件冲突的路径：`a.txt` → `a (2).txt`
 fn free_name(dest: &Path, src: &Path) -> PathBuf {
     let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -466,6 +553,26 @@ fn copy_tree(src: &Path, dst: &Path, p: &Progress) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zip_tree_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("zt-{}", std::process::id()));
+        let src = tmp.join("folder");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"hello").unwrap();
+        fs::write(src.join("sub/b.bin"), vec![7u8; 3 << 20]).unwrap();
+        let dest = tmp.join("folder.zip");
+        let p = Progress::default();
+        zip_tree(&src, &dest, Some(6), &p).unwrap();
+        assert_eq!(p.done.load(Ordering::Relaxed), 5 + (3 << 20));
+        let mut z = zip::ZipArchive::new(fs::File::open(&dest).unwrap()).unwrap();
+        let mut s = String::new();
+        z.by_name("folder/a.txt").unwrap().read_to_string(&mut s).unwrap();
+        assert_eq!(s, "hello");
+        assert_eq!(z.by_name("folder/sub/b.bin").unwrap().size(), 3 << 20);
+        assert!(zip_tree(&src, &dest, None, &p).is_err()); // 不覆盖已有文件
+        fs::remove_dir_all(&tmp).unwrap();
+    }
 
     #[test]
     fn paste_copy_move_and_names() {

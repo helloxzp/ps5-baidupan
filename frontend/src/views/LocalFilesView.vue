@@ -115,7 +115,7 @@
       <!-- 复制 / 移动进度 -->
       <div v-if="pasteJobs.length > 0" v-show="!showOneTask || oneTaskKey.startsWith('op')" class="upload-list">
         <div v-for="j in pasteJobs" v-show="!showOneTask || oneTaskKey === `op${j.id}`" :key="j.id" class="upload-item">
-          <span class="upload-name">{{ j.kind === 'move' ? '移动' : '复制' }} {{ j.title }}</span>
+          <span class="upload-name">{{ JOB_VERB[j.kind] }} {{ j.title }}</span>
           <el-progress
               :percentage="jobPercent(j)"
               :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
@@ -246,6 +246,7 @@
                     <el-dropdown-item v-if="canModify(row)" command="rename">重命名</el-dropdown-item>
                     <el-dropdown-item v-if="canModify(row)" command="cut">剪切</el-dropdown-item>
                     <el-dropdown-item command="copy">复制</el-dropdown-item>
+                    <el-dropdown-item command="zip">压缩</el-dropdown-item>
                     <el-dropdown-item command="props" divided>属性与权限</el-dropdown-item>
                     <el-dropdown-item v-if="row.entryType === 'file'" command="md5">MD5 校验</el-dropdown-item>
                     <el-dropdown-item v-if="row.entryType === 'file'" command="crc32">CRC32 校验</el-dropdown-item>
@@ -311,6 +312,7 @@
                   <el-dropdown-item v-if="canModify(item)" command="rename">重命名</el-dropdown-item>
                   <el-dropdown-item v-if="canModify(item)" command="cut">剪切</el-dropdown-item>
                   <el-dropdown-item command="copy">复制</el-dropdown-item>
+                  <el-dropdown-item command="zip">压缩</el-dropdown-item>
                   <el-dropdown-item command="props">属性与权限</el-dropdown-item>
                   <el-dropdown-item v-if="item.entryType === 'file'" command="md5">MD5 校验</el-dropdown-item>
                   <el-dropdown-item v-if="item.entryType === 'file'" command="crc32">CRC32 校验</el-dropdown-item>
@@ -404,6 +406,44 @@
       </template>
     </el-dialog>
 
+    <!-- 压缩 -->
+    <el-dialog v-model="zipForm.visible" title="压缩成 zip" :width="isMobile ? '95%' : '520px'">
+      <el-form label-width="80px" @submit.prevent>
+        <el-form-item label="压缩">
+          <span class="hash-name" :title="zipForm.source">{{ zipForm.source.split('/').pop() }}</span>
+        </el-form-item>
+        <el-form-item label="文件名">
+          <el-input v-model="zipForm.name" />
+        </el-form-item>
+        <el-form-item label="保存到">
+          <el-input v-model="zipForm.dir">
+            <template #append><el-button @click="zipForm.picking = true">选择</el-button></template>
+          </el-input>
+        </el-form-item>
+        <el-form-item label="压缩级别">
+          <el-radio-group v-model="zipForm.level">
+            <el-radio-button value="store">仅打包</el-radio-button>
+            <el-radio-button value="fast">快速</el-radio-button>
+            <el-radio-button value="normal">标准</el-radio-button>
+            <el-radio-button value="best">最小</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <div class="attr-muted">游戏、视频等本来就压缩过的文件用「仅打包」最快，压了也小不了多少</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="zipForm.visible = false">取消</el-button>
+        <el-button type="primary" :disabled="!zipForm.name.trim() || !zipForm.dir.trim()" @click="submitZip">开始压缩</el-button>
+      </template>
+    </el-dialog>
+    <FilePickerModal
+        v-model="zipForm.picking"
+        mode="select-directory"
+        select-type="directory"
+        title="选择保存位置"
+        :initial-path="zipForm.dir"
+        @confirm="(p: string) => (zipForm.dir = p)"
+    />
+
     <!-- 校验 -->
     <el-dialog v-model="hashView.visible" :title="`${hashView.algo.toUpperCase()} 校验`" :width="isMobile ? '95%' : '520px'" @closed="onHashClosed">
       <div class="hash-name" :title="hashView.name">{{ hashView.name }}</div>
@@ -447,11 +487,12 @@ import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, listPkgJobs, uploadLocalFile, downloadLocalFile, renameLocalFile, localFileUrl, startExtract, listArchiveJobs, cancelArchiveJob,
+  listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, listPkgJobs, uploadLocalFile, downloadLocalFile, renameLocalFile, localFileUrl, startExtract, listArchiveJobs, cancelArchiveJob, startZip,
   setScopeAll, mkdirLocal, statLocal, chmodLocal, startHash, startPaste, listFileJobs, cancelFileJob,
-  type ArchiveJob, type FileEntry, type SortField, type SortOrder, type StatInfo, type FileJob, type PkgInstallJob,
+  type ArchiveJob, type FileEntry, type SortField, type SortOrder, type StatInfo, type FileJob, type PkgInstallJob, type ZipLevel,
 } from '@/api/localFiles'
 import { formatFileSize, formatTime } from '@/api/filesystem'
+import FilePickerModal from '@/components/FilePicker/FilePickerModal.vue'
 import { formatETA } from '@/utils/backupStatus'
 import { useIsMobile } from '@/utils/responsive'
 
@@ -997,6 +1038,7 @@ function handleCardCommand(cmd: string, item: FileEntry) {
   else if (cmd === 'rename') handleRename(item)
   else if (cmd === 'cut') setClipboard('move', [item])
   else if (cmd === 'copy') setClipboard('copy', [item])
+  else if (cmd === 'zip') openZip(item)
   else if (cmd === 'props') openAttr(item)
   else if (cmd === 'md5' || cmd === 'crc32') openHash(item, cmd)
   else if (cmd === 'delete') confirmDelete([item])
@@ -1087,7 +1129,9 @@ const opJobs = ref<FileJob[]>([])
 const DISMISSED_KEY = 'localFiles.dismissedTasks'
 const dismissed = reactive(new Set<string>(JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]')))
 watch(dismissed, () => localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissed])))
-const pasteJobs = computed(() => opJobs.value.filter(j => (j.kind === 'copy' || j.kind === 'move') && !dismissed.has(j.id)))
+const JOB_VERB: Record<string, string> = { copy: '复制', move: '移动', zip: '压缩' }
+// 列在任务面板里的：复制 / 移动 / 压缩（校验在自己的弹窗里）
+const pasteJobs = computed(() => opJobs.value.filter(j => j.kind in JOB_VERB && !dismissed.has(j.id)))
 let opTimer: ReturnType<typeof setInterval> | undefined
 
 function jobPercent(j: FileJob | null | undefined): number {
@@ -1127,14 +1171,35 @@ async function pollOpJobs() {
 }
 
 function finishOpJob(j: FileJob) {
-  if (j.kind === 'copy' || j.kind === 'move') {
-    const verb = j.kind === 'move' ? '移动' : '复制'
+  if (j.kind in JOB_VERB) {
+    const verb = JOB_VERB[j.kind]
     if (j.status === 'done') ElMessage.success(`${verb}完成`)
     else if (j.status === 'cancelled') ElMessage.info(`已取消${verb}，没完成的部分已清理`)
     refreshFileList()
   }
   // 成功 / 取消的过几秒从列表消失，失败的留着看原因
   if (j.status !== 'failed') setTimeout(() => { opJobs.value = opJobs.value.filter(x => x !== j) }, 3000)
+}
+
+// ===== 压缩 =====
+// 默认存到同级文件夹，名字同原名 + .zip
+const zipForm = reactive({ visible: false, picking: false, source: '', name: '', dir: '', level: 'normal' as ZipLevel })
+
+function openZip(item: FileEntry) {
+  const dir = item.path.replace(/\/[^/]*$/, '') || '/'
+  Object.assign(zipForm, { visible: true, source: item.path, name: `${item.name}.zip`, dir })
+}
+
+async function submitZip() {
+  const name = zipForm.name.trim()
+  const dest = `${zipForm.dir.trim().replace(/\/+$/, '')}/${name}`
+  try {
+    const id = await startZip(zipForm.source, dest, zipForm.level)
+    trackJob(id, 'zip', name)
+    zipForm.visible = false
+  } catch (error: any) {
+    ElMessage.error(error.message || '压缩失败')
+  }
 }
 
 // ===== 校验 =====

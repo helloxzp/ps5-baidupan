@@ -229,7 +229,7 @@ export function chmodLocal(path: string, mode: string, recursive: boolean): Prom
 
 export interface FileJob {
     id: string
-    kind: 'copy' | 'move' | 'md5' | 'crc32'
+    kind: 'copy' | 'move' | 'zip' | 'md5' | 'crc32'
     title: string
     status: 'running' | 'done' | 'failed' | 'cancelled'
     result: string | null
@@ -244,6 +244,13 @@ export function startHash(path: string, algo: 'md5' | 'crc32'): Promise<string> 
 
 export function startPaste(sources: string[], destDir: string, mode: 'copy' | 'move'): Promise<string> {
     return call(apiClient.post('/local-files/paste', { sources, dest_dir: destDir, mode }), '粘贴失败')
+}
+
+export type ZipLevel = 'store' | 'fast' | 'normal' | 'best'
+
+/** 把文件 / 文件夹压缩成 dest（zip 的完整路径），后台任务 */
+export function startZip(source: string, dest: string, level: ZipLevel): Promise<string> {
+    return call(apiClient.post('/local-files/zip', { source, dest, level }), '压缩失败')
 }
 
 export function listFileJobs(): Promise<FileJob[]> {
