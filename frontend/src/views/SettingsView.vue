@@ -21,7 +21,7 @@
 
           <!-- 右侧内容区 -->
           <div class="settings-content" ref="contentRef">
-            <el-skeleton :loading="loading" :rows="8" animated>
+            <!-- 不用骨架屏：配置读得快，骨架屏一闪而过反而像闪屏；读完前内容区先空着 -->
               <el-form
                   v-if="formData"
                   ref="formRef"
@@ -1070,7 +1070,6 @@
                   </div>
                 </el-card>
               </el-form>
-            </el-skeleton>
           </div>
         </div>
       </el-main>
@@ -1376,7 +1375,7 @@ const showDirPicker = ref(false)
 
 // 锚点导航
 const contentRef = ref<HTMLElement>()
-const activeSection = ref('section-server')
+const activeSection = ref('section-accounts') // 页面打开时在最顶上，第一项就是账号管理（原来默认「服务器」，打开后会从服务器跳到账号管理）
 let sectionObserver: IntersectionObserver | null = null
 
 const navItems = [
@@ -2730,4 +2729,5 @@ onUnmounted(() => {
   color: var(--el-text-color-secondary);
   margin-top: 4px;
 }
+
 </style>

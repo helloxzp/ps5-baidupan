@@ -510,6 +510,8 @@ watch(
     :deep(.el-menu-item) {
       position: relative; // 承载底部进度条 / 折叠态角标
       color: rgba(255, 255, 255, 0.7);
+      // 背景不做渐变：切换菜单时上一个选中项的蓝底要 0.3s 才褪完，中途会再闪回一下蓝色
+      transition: color var(--el-transition-duration);
 
       &:hover {
         background-color: rgba(255, 255, 255, 0.1) !important;
@@ -653,6 +655,7 @@ watch(
       line-height: 56px;
       color: rgba(255, 255, 255, 0.7);
       font-size: 15px;
+      transition: color var(--el-transition-duration); // 同侧边栏：背景不渐变，避免上一个选中项闪回蓝色
 
       .el-icon {
         margin-right: 12px;

@@ -479,6 +479,7 @@ watch(() => props.currentPath, () => {
 /* 不依赖 :last-child 结构伪类控制分隔符，避免层级增删后 "/" 残留 display:none */
 .breadcrumb-overlay :deep(.el-breadcrumb__item:not(.is-last) .el-breadcrumb__separator) {
   display: inline-block;
+  margin: 0 2px; /* 默认左右各 9px 太松，各级路径紧凑一些 */
 }
 
 .breadcrumb-overlay :deep(.el-breadcrumb__item.is-last .el-breadcrumb__separator) {

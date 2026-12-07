@@ -22,7 +22,8 @@
         </el-dropdown>
       </el-radio-group>
       <el-icon class="crumb-folder"><FolderOpened /></el-icon>
-      <el-breadcrumb separator="/" :class="{ 'path-expanded': pathExpanded }">
+      <!-- 路径和右侧按钮等目录加载出来再显示（占位不变），否则刷新时会先闪「根目录」和只读状态的按钮 -->
+      <el-breadcrumb separator="/" :class="{ 'path-expanded': pathExpanded }" :style="pendingStyle">
         <el-breadcrumb-item :class="{ 'is-last': pathParts.length === 0 }">
           <span class="crumb-link" @click="navigateToDir('')">{{ mode === 'all' ? '根目录' : '下载目录' }}</span>
         </el-breadcrumb-item>
@@ -41,8 +42,8 @@
       </div>
 
       <!-- PC端工具栏 -->
-      <div v-if="!isMobile" class="toolbar-buttons">
-        <el-tag v-if="ops.readOnly" type="info" class="readonly-tag">系统目录 · 只读</el-tag>
+      <div v-if="!isMobile" class="toolbar-buttons" :style="pendingStyle">
+        <el-tag v-if="ops.readOnly" type="info" class="readonly-tag" disable-transitions>系统目录 · 只读</el-tag>
         <template v-if="selectedFiles.length > 0">
           <el-button v-if="!ops.readOnly" type="warning" @click="ops.setClipboard('move', selectedFiles)">
             <el-icon><Scissor /></el-icon>
@@ -77,7 +78,7 @@
       </div>
 
       <!-- 移动端工具栏 -->
-      <div v-else class="toolbar-buttons-mobile">
+      <div v-else class="toolbar-buttons-mobile" :style="pendingStyle">
         <el-button v-if="!ops.readOnly" type="primary" circle @click="ops.mkdir">
           <el-icon><FolderAdd /></el-icon>
         </el-button>
@@ -96,11 +97,11 @@
     <!-- 加载遮罩盖整个列表区域（同网盘管理），转圈在页面中间而不是贴着表头 -->
     <div
         class="file-list"
-        v-loading="loading"
+        v-loading="showLoading"
         @dragover.prevent="dragOver = true"
         @dragleave.prevent="dragOver = false"
         @drop.prevent="dragOver = false; ops.drop($event)"
-        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0, 'is-drag-over': dragOver }"
+        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0, 'is-drag-over': dragOver, 'is-initial-loading': !firstLoaded }"
         ref="fileListRef"
         @scroll="handleScroll"
     >
@@ -271,7 +272,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, computed, watch } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -281,14 +282,19 @@ import {
 import { formatFileSize, formatTime } from '@/api/filesystem'
 import LocalFileOps from '@/components/localFiles/LocalFileOps.vue'
 import { useLocalFileOps, previewKind } from '@/composables/useLocalFileOps'
+import { useInitialLoading } from '@/composables/useInitialLoading'
 import { useIsMobile } from '@/utils/responsive'
 
 const isMobile = useIsMobile()
 
-const loading = ref(false)
+const loading = ref(true) // 进页面就在加载，避免首帧闪「当前目录为空」
 const loadingMore = ref(false)
 const fileList = ref<FileEntry[]>([])
 const currentPath = ref('')
+// 首次加载（含浏览器刷新）转圈至少 600ms，转完表格再出来；之后加载遮罩延迟 300ms 才出现，
+// 本地目录几十毫秒就读完，遮罩一闪而过反而像闪屏
+const { ready: firstLoaded, showLoading } = useInitialLoading(() => loading.value, { delayMs: 300 })
+const pendingStyle = computed(() => (currentPath.value ? undefined : { visibility: 'hidden' as const }))
 const pathExpanded = ref(false)
 watch(currentPath, () => { pathExpanded.value = false })
 const rootPath = ref('')
@@ -350,8 +356,19 @@ async function openSavedPath(fromUrl = false) {
   // 先读出要恢复的位置：加载根目录时会把根目录写回 localStorage 和地址栏，覆盖掉它
   const urlDir = fromUrl && typeof route.query.dir === 'string' ? route.query.dir : ''
   const saved = urlDir || localStorage.getItem(savedPathKey()) || ''
-  if (!rootPath.value) await loadFiles('')
-  if (saved && saved !== currentPath.value) await loadFiles(saved, false, true)
+  // 第一帧就按记住的位置显示路径和按钮（根路径也用上次记下的），加载完内容不变，整页刷新不闪；
+  // 再只取 1 条确认真实根路径，然后打开记住的位置；打不开才回根目录
+  const rootKey = `localFiles.root.${mode.value}`
+  loading.value = true // 这一步不显示列表，但要显示加载中，否则会闪一下「当前目录为空」
+  if (!rootPath.value) rootPath.value = localStorage.getItem(rootKey) || ''
+  if (saved) currentPath.value = saved
+  try {
+    rootPath.value = (await scoped(() => listLocalFiles('', 0, 1))).currentPath
+    localStorage.setItem(rootKey, rootPath.value)
+  } catch { /* 下面 loadFiles('') 会报错提示 */ }
+  if (saved && await loadFiles(saved, false, true)) return
+  currentPath.value = ''
+  await loadFiles('')
 }
 
 // ===== 系统目录下的磁盘下拉 =====
@@ -533,6 +550,8 @@ async function calcDirSize(path: string) {
 
 // 操作列宽度 = 当前列表里按钮最多那一行的实际宽度
 // （小按钮 = 12px/字 + 左右内边距和边框 24px，按钮间距 8px，单元格内边距 24px，再留 16px 余量）
+// 操作列宽度按当前目录里按钮最多的一行算（只有文件夹时窄一些，不留大片空白）。
+// 防抖：加载中 / 列表为空时沿用上次的宽度，点刷新按钮时表头不动
 function actionLabels(row: FileEntry): string[] {
   const labels: string[] = []
   if (row.entryType === 'file') labels.push('下载')
@@ -542,17 +561,19 @@ function actionLabels(row: FileEntry): string[] {
   labels.push('删除', '更多  ')
   return labels
 }
-const actionColumnWidth = computed(() => {
-  const widest = Math.max(0, ...fileList.value.map(row => {
+const actionColumnWidth = ref(160)
+watch(fileList, rows => {
+  if (rows.length === 0) return
+  const widest = Math.max(...rows.map(row => {
     const labels = actionLabels(row)
     return labels.reduce((w, l) => w + l.length * 12 + 24, 0) + (labels.length - 1) * 8
   }))
-  return Math.max(widest + 40, 80)
+  actionColumnWidth.value = Math.max(widest + 40, 80)
 })
 
-onMounted(() => {
-  openSavedPath(true)
-})
+// 在 setup 里直接调用（不放 onMounted）：它同步部分会先填好记住的路径，第一次渲染就是最终的路径和按钮。
+// 放 onMounted 的话第一帧按空路径渲染（按钮隐藏），挂载后再显示，「刷新」按钮的过渡会让它闪一帧
+openSavedPath(true)
 </script>
 
 <script lang="ts">
@@ -707,6 +728,7 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   flex: 1;
   padding: 12px 20px 20px; // 表头离工具栏近一些
   overflow: auto;
+  scrollbar-gutter: stable; // 预留滚动条位置：内容变长出现滚动条时表格宽度不变，表头不抖
 }
 
 .loading-more {

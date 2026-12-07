@@ -33,7 +33,7 @@
     </div>
 
     <!-- PC端任务列表表格 -->
-    <div v-if="!isMobile" v-loading="loading || isRefreshing" class="task-container">
+    <div v-if="!isMobile" v-loading="showLoading" class="task-container" :class="{ 'is-initial-loading': !initialReady }">
       <el-empty
           v-if="!loading && displayedTasks.length === 0"
           description="暂无离线下载任务"
@@ -67,7 +67,7 @@
 
     <!-- 移动端任务卡片列表 -->
     <!-- 刷新时和网盘管理一样：按钮不转圈，列表区域显示加载遮罩 -->
-    <div v-else v-loading="loading || isRefreshing" class="task-cards">
+    <div v-else v-loading="showLoading" class="task-cards" :class="{ 'is-initial-loading': !initialReady }">
       <el-empty
           v-if="!loading && displayedTasks.length === 0"
           description="暂无离线下载任务"
@@ -302,6 +302,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useInitialLoading } from '@/composables/useInitialLoading'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Loading, Document } from '@element-plus/icons-vue'
 import { useIsMobile } from '@/utils/responsive'
@@ -455,6 +456,8 @@ const { isRefreshing, refresh } = useCloudDlWebSocket({
   onProgressUpdate: handleProgressUpdate,
   onTaskListRefreshed: handleTaskListRefreshed,
 })
+// 进页面先转圈（至少 600ms），转完表头和列表一起出来；之后刷新照常显示遮罩
+const { ready: initialReady, showLoading } = useInitialLoading(() => loading.value || isRefreshing.value)
 
 // 事件处理函数
 function handleStatusChanged(event: CloudDlStatusChangedEvent) {

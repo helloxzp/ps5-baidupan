@@ -209,8 +209,8 @@
     <!-- 加载遮罩挂在整个列表区域上，转圈在正中间（同分享管理） -->
     <div
         class="file-list"
-        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0 }"
-        v-loading="loading"
+        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0, 'is-initial-loading': !initialReady }"
+        v-loading="showLoading"
         ref="fileListRef"
         @scroll="handleScroll"
         @contextmenu="handleBlankContextMenu"
@@ -600,6 +600,7 @@
 
 <script setup lang="ts">
 import {ref, onMounted, onBeforeUnmount, computed, nextTick, watch} from 'vue'
+import { useInitialLoading } from '@/composables/useInitialLoading'
 import {useRoute, useRouter} from 'vue-router'
 import {ElMessage, ElMessageBox} from 'element-plus'
 import type {InputInstance, TableInstance} from 'element-plus'
@@ -679,6 +680,8 @@ const hasEncryptionKey = ref(false)
 
 // 状态
 const loading = ref(false)
+// 进页面先转圈（至少 600ms），转完表头和列表一起出来
+const { ready: initialReady, showLoading } = useInitialLoading(() => loading.value)
 const loadingMore = ref(false)
 const fileList = ref<FileItem[]>([])
 const currentDir = ref('/')

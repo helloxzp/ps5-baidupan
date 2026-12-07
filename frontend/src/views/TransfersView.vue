@@ -80,7 +80,7 @@
     <!-- 转存任务列表 -->
     <div class="task-container" v-loading="manualRefreshing">
       <el-empty
-          v-if="!loading && displayedTasks.length === 0"
+          v-if="firstLoadDone && !loading && displayedTasks.length === 0"
           :description="ownerFilter === null ? '暂无转存任务' : '当前过滤条件下暂无转存任务'"
       >
         <el-button v-if="ownerFilter === null" type="primary" @click="showTransferDialog = true">
@@ -286,6 +286,8 @@ const highlightIds = ref<Set<string>>(new Set())
 
 // 状态
 const loading = ref(false)
+// 第一次拿到任务列表前不显示空状态：否则进页面会先闪一下「暂无任务」和蓝色按钮，再出现任务
+const firstLoadDone = ref(false)
 const tasks = ref<TransferTask[]>([])
 const showTransferDialog = ref(false)
 const showShareDirectDialog = ref(false)
@@ -406,6 +408,7 @@ async function refreshTasks() {
     tasks.value = []
   } finally {
     loading.value = false
+    firstLoadDone.value = true
     updateAutoRefresh()
   }
 }

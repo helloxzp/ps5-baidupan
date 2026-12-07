@@ -147,3 +147,36 @@ $header-control: 28px;
 .el-loading-parent--relative .el-table__empty-text {
   visibility: hidden;
 }
+
+// 首次加载转圈期间（useInitialLoading 的 ready=false）只显示转圈，表头 / 列表 / 空状态先藏起来，
+// 转完一次性出来；藏用 visibility 保留占位，el-table 照常算列宽
+.is-initial-loading > :not(.el-loading-mask),
+.is-initial-loading > .el-table__inner-wrapper {
+  visibility: hidden;
+}
+
+// 加载遮罩结束时直接消失，不淡出：淡出的 0.3 秒里内容隔着半透明白色遮罩先露出来再变清楚，看着像整页闪一下
+.el-loading-fade-leave-active {
+  transition: none !important;
+}
+
+// 挂了 v-loading 的列表容器固定 position: relative。Element Plus 关遮罩时会先撤掉父元素的
+// el-loading-parent--relative，遮罩（absolute; inset: 0）在那一下会铺满整个页面（连侧边栏），看着像整页闪一下
+.file-list,
+.task-container,
+.task-cards,
+.share-card-list {
+  position: relative;
+}
+
+// 关掉 el-tag 出现 / 消失时的横向展开动画（每次进页面标签都会「弹」一下）：
+// 只去掉 transition 的话，Vue 仍会先套一帧 enter-from（透明 + 缩成 0），所以起止状态也一并改成原样
+.el-tag.el-zoom-in-center-enter-active,
+.el-tag.el-zoom-in-center-leave-active {
+  transition: none !important;
+}
+.el-tag.el-zoom-in-center-enter-from,
+.el-tag.el-zoom-in-center-leave-to {
+  opacity: 1 !important;
+  transform: none !important;
+}

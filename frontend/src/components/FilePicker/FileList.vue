@@ -268,9 +268,9 @@ function formatSize(bytes: number | null): string {
   gap: 12px;
 }
 
-.mobile-file-card:active {
+/* 按「…」或勾选框时卡片背景不变，只有按卡片本身才变（同网盘 / 本地文件页） */
+.mobile-file-card:active:not(:has(.card-more:active, .card-checkbox:active)) {
   background: #f0f0f0;
-  transform: scale(0.98);
 }
 
 .mobile-file-card.is-selected {
@@ -278,7 +278,7 @@ function formatSize(bytes: number | null): string {
   border: 1px solid var(--el-color-primary-light-7);
 }
 
-.mobile-file-card.is-selected:active {
+.mobile-file-card.is-selected:active:not(:has(.card-more:active, .card-checkbox:active)) {
   background: var(--el-color-primary-light-8);
 }
 
@@ -291,7 +291,7 @@ function formatSize(bytes: number | null): string {
   background: #f4f7fc; /* 和网盘、本地文件页的文件夹卡片同色 */
 }
 
-.mobile-file-card.is-directory:active {
+.mobile-file-card.is-directory:active:not(:has(.card-more:active, .card-checkbox:active)) {
   background: #e8eef8;
 }
 

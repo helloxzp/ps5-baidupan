@@ -557,8 +557,13 @@ watch(() => form.value.pwd, () => {
 
 .share-result-pc .result-actions {
   display: flex;
+  justify-content: flex-end; // 按钮靠右
   gap: 12px;
   margin-top: 16px;
+}
+
+.share-result-pc .result-actions .el-button + .el-button {
+  margin-left: 0; // 间距已由 gap 控制，去掉 Element Plus 默认的 12px，免得两个按钮离得太远
 }
 
 .dialog-footer {

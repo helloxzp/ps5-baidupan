@@ -89,7 +89,9 @@
     <el-table
         v-if="!isMobile"
         :data="shareList"
-        v-loading="loading"
+        :key="`${showDownloadCount}-${showTransferCount}`"
+        v-loading="showLoading"
+        :class="{ 'is-initial-loading': !initialReady }"
         @selection-change="handleSelectionChange"
         class="share-table"
         :row-class-name="shareRowClass"
@@ -126,7 +128,7 @@
           {{ formatExpireTime(row) }}
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="360" fixed="right">
+      <el-table-column label="操作" width="360" fixed="right" align="center">
         <template #default="{ row }">
           <el-button
               size="small"
@@ -182,7 +184,7 @@
 
     <!-- 移动端卡片列表 -->
     <!-- 刷新时和网盘管理一样：按钮不转圈，列表区域显示加载遮罩 -->
-    <div v-else v-loading="loading" class="share-card-list">
+    <div v-else v-loading="showLoading" class="share-card-list" :class="{ 'is-initial-loading': !initialReady }">
       <div
           v-for="item in shareList"
           :key="item.shareId"
@@ -346,6 +348,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useInitialLoading } from '@/composables/useInitialLoading'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Refresh,
@@ -376,10 +379,14 @@ const uiPrefs = useUiPrefsStore()
 
 // 状态
 const loading = ref(false)
+// 进页面先转圈（至少 600ms），转完表头和列表一起出来
+const { ready: initialReady, showLoading } = useInitialLoading(() => loading.value)
 const shareList = ref<ShareRecord[]>([])
 // 下载 / 保存次数：百度接口返回了才显示对应列（不返回时不臆造为 0）
 const showDownloadCount = computed(() => shareList.value.some((r) => r.downloadCount != null))
 const showTransferCount = computed(() => shareList.value.some((r) => r.transferCount != null))
+// 「下载」「保存」列是数据回来后才加上的：el-table 中途插列会先把单元格错位显示约 0.3 秒再排好（数据跳一下），
+// 所以列有增减时用 key 让表格整个重建，一次就按正确的列顺序渲染
 // 百度 /share/record 不返回 total（恒为 0），本页条数看 count，翻页看 has_more（nextpage）
 const total = ref(0)
 const pageCount = ref(0)
@@ -917,6 +924,7 @@ onBeforeUnmount(() => {
 
 .share-table {
   flex: 1;
+  width: auto; // el-table 默认 width:100%，加上左右各 20px 外边距会超出右边，操作列最右的按钮被裁掉
 
   .file-name {
     overflow: hidden;

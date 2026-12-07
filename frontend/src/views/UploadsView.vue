@@ -63,7 +63,7 @@
 
     <!-- 上传任务列表 -->
     <div class="task-container" v-loading="manualRefreshing">
-      <el-empty v-if="!loading && displayedItems.length === 0" :description="ownerFilter === null ? '暂无上传任务' : '当前过滤条件下暂无上传任务'">
+      <el-empty v-if="firstLoadDone && !loading && displayedItems.length === 0" :description="ownerFilter === null ? '暂无上传任务' : '当前过滤条件下暂无上传任务'">
         <template #image>
           <el-icon :size="80" color="#909399"><Upload /></el-icon>
         </template>
@@ -272,6 +272,8 @@ const isMobile = useIsMobile()
 
 // 状态
 const loading = ref(false)
+// 第一次拿到任务列表前不显示空状态：否则进页面会先闪一下「暂无任务」和蓝色按钮，再出现任务
+const firstLoadDone = ref(false)
 const uploadItems = ref<UploadTask[]>([])
 
 const router = useRouter()
@@ -378,6 +380,7 @@ async function refreshTasks() {
     // 🔥 不清空列表：保留现有数据，避免临时失败导致页面变空 + 轮询停止的死锁
   } finally {
     loading.value = false
+    firstLoadDone.value = true
     // 无论成功还是失败，都要检查并更新自动刷新状态
     updateAutoRefresh()
   }
