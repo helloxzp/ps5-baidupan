@@ -2600,7 +2600,7 @@ export {Back, Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAd
     transform: none;
     width: 100%;
     height: 28px;
-    padding: 0 8px 0 4px;
+    padding: 0 8px 0 2px; // 左边留 2px，和 24px 圆圈上下的空隙一样，圆圈正好贴着胶囊的圆头
     gap: 4px;
     border-radius: 999px;
     background: #f7f8fb;
@@ -2630,6 +2630,7 @@ export {Back, Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAd
     height: 24px;
     min-height: 24px;
     color: #94a3b8;
+    border-radius: 50%; // 选中 / 悬停时的浅蓝底是圆的，不在胶囊形搜索框里露出方角
 
     &:hover {
       color: #409eff;
