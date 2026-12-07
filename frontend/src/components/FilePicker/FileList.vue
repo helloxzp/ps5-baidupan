@@ -22,6 +22,7 @@
           @click="handleClick"
           @dblclick="handleDblClick"
           @checkbox-change="handleCheckboxChange"
+          @contextmenu="(e: MouseEvent) => emit('item-menu', entry, e)"
       />
       </tbody>
     </table>
@@ -38,6 +39,7 @@
           'is-directory': entry.entryType === 'directory'
         }"
           @click="handleClick(entry)"
+          @contextmenu="(e: MouseEvent) => emit('item-menu', entry, e)"
       >
         <!-- 复选框（多选模式） -->
         <div v-if="multiple" class="card-checkbox" @click.stop>
@@ -63,6 +65,11 @@
             </div>
           </div>
         </div>
+
+        <!-- 操作菜单（只浏览模式；手机上没有右键） -->
+        <el-button v-if="itemMenu" text circle class="card-more" @click.stop="(e: MouseEvent) => emit('item-menu', entry, e)">
+          <el-icon><MoreFilled /></el-icon>
+        </el-button>
       </div>
     </div>
   </div>
@@ -71,7 +78,7 @@
 <script setup lang="ts">
 import type { FileEntry } from '@/api/filesystem'
 import { useIsMobile } from '@/utils/responsive'
-import { Folder, Document } from '@element-plus/icons-vue'
+import { Folder, Document, MoreFilled } from '@element-plus/icons-vue'
 import FileItem from './FileItem.vue'
 
 // 响应式检测
@@ -83,6 +90,8 @@ const props = defineProps<{
   multiSelection?: FileEntry[]
   selectType?: 'file' | 'directory' | 'both'
   multiple?: boolean
+  /** 手机卡片右边显示「…」操作按钮 */
+  itemMenu?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -91,6 +100,8 @@ const emit = defineEmits<{
   'toggle-select': [entry: FileEntry]
   'select-all': []
   'clear-selection': []
+  /** 右键 / 点「…」：要这个条目的操作菜单 */
+  'item-menu': [entry: FileEntry, event: MouseEvent]
 }>()
 
 // 检查条目是否在多选列表中
@@ -287,6 +298,10 @@ function formatSize(bytes: number | null): string {
 /* 选中的文件夹仍显示选中色（上面的文件夹底色写在后面，会把选中色盖掉） */
 .mobile-file-card.is-directory.is-selected {
   background: var(--el-color-primary-light-9);
+}
+
+.card-more {
+  flex-shrink: 0;
 }
 
 .card-checkbox {

@@ -9,10 +9,19 @@ const apiClient = axios.create({
     timeout: 30000,
 })
 
-/** 「系统目录」模式：所有本地文件接口都带上 all=true，可访问整个文件系统 */
+/**
+ * 「系统目录」范围：接口带上 all=true，可访问整个文件系统；默认只能访问下载目录。
+ * 不留全局开关：每次调用都用 withScope 指明范围（本地文件页按模式、文件浏览弹窗固定 all），两边不会串。
+ * 拦截器是同步的，范围在发请求的那一刻就读走了，fn 里 await 之后再发的请求不算。
+ */
 let scopeAll = false
-export function setScopeAll(all: boolean) {
+export function withScope<T>(all: boolean, fn: () => T): T {
     scopeAll = all
+    try {
+        return fn()
+    } finally {
+        scopeAll = false
+    }
 }
 
 apiClient.interceptors.request.use(
@@ -26,7 +35,8 @@ apiClient.interceptors.request.use(
         }
         return config
     },
-    (error) => Promise.reject(error)
+    (error) => Promise.reject(error),
+    { synchronous: true },
 )
 
 export type { FileEntry, ListDirectoryResponse, SortField, SortOrder }

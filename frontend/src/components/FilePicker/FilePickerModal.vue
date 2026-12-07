@@ -25,8 +25,19 @@
         @clear-search="store.clearSearch"
     />
 
+    <!-- 只浏览模式：剪贴板条、任务列表（有内容才出现）和操作弹窗 -->
+    <div v-if="ops" class="browse-ops">
+      <LocalFileOps :ops="ops" />
+    </div>
+
     <!-- 内容区 -->
-    <div class="content-area" v-loading="store.loading">
+    <div
+        class="content-area"
+        v-loading="store.loading"
+        @contextmenu="onBlankMenu"
+        @dragover="onDragOver"
+        @drop="onDrop"
+    >
       <ErrorState
           v-if="store.error"
           :message="store.error"
@@ -42,7 +53,9 @@
           :multi-selection="store.multiSelection"
           :select-type="effectiveSelectType"
           :multiple="isMultiSelectMode"
+          :item-menu="!!ops && isMobile"
           @select="handleSelect"
+          @item-menu="onItemMenu"
           @open="handleOpen2"
           @toggle-select="handleToggleSelect"
           @select-all="handleSelectAll"
@@ -139,6 +152,8 @@
         <template v-else-if="mode === 'browse'">
           <div class="download-info" />
           <div class="actions">
+            <!-- 手机上没有右键：这里打开当前文件夹的菜单（新建、上传、粘贴、刷新） -->
+            <el-button v-if="ops && isMobile" @click="onBlankMenu">文件夹操作</el-button>
             <el-button @click="handleClose">关闭</el-button>
           </div>
         </template>
@@ -200,11 +215,20 @@
         </template>
       </div>
     </template>
+
+    <FileContextMenu
+        v-if="ops"
+        v-model="menu.visible"
+        :x="menu.x"
+        :y="menu.y"
+        :items="menuItems"
+        @select="onMenuSelect"
+    />
   </component>
 </template>
 
 <script setup lang="ts">
-import { computed, watch, ref } from 'vue'
+import { computed, watch, ref, reactive, provide } from 'vue'
 import { ElDialog, ElDrawer } from 'element-plus'
 import { useFilePickerStore } from '@/stores/filepicker'
 import { useIsMobile } from '@/utils/responsive'
@@ -213,6 +237,9 @@ import NavigatorBar from './NavigatorBar.vue'
 import FileList from './FileList.vue'
 import EmptyState from './EmptyState.vue'
 import ErrorState from './ErrorState.vue'
+import FileContextMenu, { type ContextMenuItem } from '@/components/FileContextMenu.vue'
+import LocalFileOps from '@/components/localFiles/LocalFileOps.vue'
+import { useLocalFileOps } from '@/composables/useLocalFileOps'
 import { Lock } from '@element-plus/icons-vue'
 
 // 响应式检测
@@ -257,6 +284,64 @@ const emit = defineEmits<{
 }>()
 
 const store = useFilePickerStore()
+
+// ===== 只浏览模式（下载管理的「打开文件夹」）：右键菜单做本地文件页的大部分操作 =====
+// 这里浏览的是整个文件系统的绝对路径，所以接口固定用系统目录范围（只有 /data、/user、外接盘里能改）
+provide('inFilePicker', true)
+const ops = props.mode === 'browse'
+  ? useLocalFileOps({
+      dir: () => store.currentPath,
+      names: () => store.entries.map(e => e.name),
+      scopeAll: true,
+      onRefresh: () => store.refresh(),
+    })
+  : null
+
+// entry 为空 = 在空白处右键，菜单是当前文件夹的操作
+const menu = reactive({ visible: false, x: 0, y: 0, entry: null as FileEntry | null })
+const menuItems = computed<ContextMenuItem[]>(() => {
+  if (!ops) return []
+  if (menu.entry) return ops.menuItems(menu.entry)
+  const items: ContextMenuItem[] = ops.readOnly ? [] : [{ key: 'mkdir', label: '新建文件夹' }, { key: 'upload', label: '上传' }]
+  if (ops.clipboard) items.push({ key: 'paste', label: '粘贴', disabled: ops.readOnly, disabledReason: '这里只读' })
+  items.push({ key: 'refresh', label: '刷新', divided: items.length > 0 })
+  return items
+})
+
+function openMenu(e: MouseEvent, entry: FileEntry | null) {
+  e.preventDefault()
+  e.stopPropagation() // 条目上的右键不再冒泡成空白处的
+  Object.assign(menu, { visible: true, x: e.clientX, y: e.clientY, entry })
+  if (entry) store.selectEntry(entry)
+}
+
+function onItemMenu(entry: FileEntry, e: MouseEvent) {
+  if (ops) openMenu(e, entry)
+}
+
+function onBlankMenu(e: MouseEvent) {
+  if (ops) openMenu(e, null)
+}
+
+function onMenuSelect(key: string) {
+  if (!ops) return
+  if (menu.entry) ops.run(key, menu.entry)
+  else if (key === 'mkdir') ops.mkdir()
+  else if (key === 'upload') ops.pickUpload()
+  else if (key === 'paste') ops.paste()
+  else if (key === 'refresh') store.refresh()
+}
+
+// 拖文件进列表 = 上传到当前文件夹（只浏览模式）
+function onDragOver(e: DragEvent) {
+  if (ops) e.preventDefault()
+}
+
+function onDrop(e: DragEvent) {
+  if (!ops) return
+  e.preventDefault()
+  ops.drop(e)
+}
 
 // 下载模式状态
 const setAsDefault = ref(false)
@@ -498,6 +583,23 @@ watch(() => props.selectType, () => {
   height: auto;
   min-height: 120px;
   margin-top: 8px;
+}
+
+/* 剪贴板条、任务列表放在弹窗里：去掉页面用的左右留白，任务列表加个框 */
+.browse-ops :deep(.clipboard-bar) {
+  margin: 8px 0 0;
+}
+
+.browse-ops :deep(.task-panel) {
+  margin-top: 8px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+}
+
+.browse-ops :deep(.task-panel__head),
+.browse-ops :deep(.upload-list) {
+  padding-left: 12px;
+  padding-right: 12px;
 }
 
 .load-more {
