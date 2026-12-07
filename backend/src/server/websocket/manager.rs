@@ -380,6 +380,15 @@ impl WebSocketManager {
         }
     }
 
+    /// `key` 是 `task_id` 这个任务的某种进度事件（`*progress:task_id[:子项]`）
+    fn is_progress_key_of(key: &str, task_id: &str) -> bool {
+        let mut parts = key.splitn(3, ':');
+        let (Some(event_type), Some(id)) = (parts.next(), parts.next()) else {
+            return false;
+        };
+        event_type.ends_with("progress") && id == task_id
+    }
+
     /// 获取动态批量处理数量
     ///
     /// 根据连接数调整 max_batch_size
@@ -552,9 +561,13 @@ impl WebSocketManager {
                             .or_default()
                             .insert(throttle_key.clone(), now);
 
-                        // 清除该连接该 throttle_key 的待发送事件
+                        // 清除该连接该 throttle_key 的待发送事件，以及同一任务还压着的进度帧：
+                        // 它们比这条高优先级事件（完成 / 失败 / 删除）旧，留着会在下一轮批量发送时
+                        // 晚到，把前端已推到 100% 的进度条又改回 99.5% 之类
                         if let Some(mut pending) = self.pending_events.get_mut(connection_id) {
                             pending.remove(&throttle_key);
+                            let task_id = timestamped.event.task_id();
+                            pending.retain(|key, _| !Self::is_progress_key_of(key, task_id));
                         }
                     }
                     continue;
@@ -873,6 +886,16 @@ impl Default for WebSocketManager {
 mod tests {
     use super::*;
     use crate::server::events::DownloadEvent;
+
+    #[test]
+    fn stale_progress_keys_of_the_task_only() {
+        assert!(WebSocketManager::is_progress_key_of("progress:t1", "t1"));
+        assert!(WebSocketManager::is_progress_key_of("decrypt_progress:t1", "t1"));
+        assert!(WebSocketManager::is_progress_key_of("item_progress:t1:sub", "t1"));
+        assert!(!WebSocketManager::is_progress_key_of("progress:t2", "t1"));
+        assert!(!WebSocketManager::is_progress_key_of("status_changed:t1", "t1"));
+        assert!(!WebSocketManager::is_progress_key_of("progress", "t1"));
+    }
 
     fn share_sync_item_progress(subscription_id: &str, task_id: &str) -> TaskEvent {
         TaskEvent::ShareSync(crate::share_sync::events::ShareSyncEvent::ItemProgress {
