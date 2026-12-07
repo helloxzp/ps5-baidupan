@@ -37,7 +37,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
 
     let connected_msg = WsServerMessage::connected(connection_id.clone());
     if let Ok(json) = serde_json::to_string(&connected_msg) {
-        if sender.send(Message::Text(json)).await.is_err() {
+        if sender.send(Message::Text(json.into())).await.is_err() {
             error!("发送连接成功消息失败");
             state.ws_manager.unregister(&connection_id);
             return;
@@ -52,7 +52,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         while let Some(message) = message_receiver.recv().await {
             match serde_json::to_string(&message) {
                 Ok(json) => {
-                    if sender.send(Message::Text(json)).await.is_err() {
+                    if sender.send(Message::Text(json.into())).await.is_err() {
                         break;
                     }
                 }
@@ -74,7 +74,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     handle_client_message(&state_recv, &conn_id_recv, &text).await;
                 }
                 Message::Binary(data) => {
-                    if let Ok(text) = String::from_utf8(data) {
+                    if let Ok(text) = String::from_utf8(data.to_vec()) {
                         handle_client_message(&state_recv, &conn_id_recv, &text).await;
                     }
                 }

@@ -3,12 +3,12 @@
 //! 提供 AES-256-GCM 和 ChaCha20-Poly1305 加密功能
 
 use aes_gcm::{
-    aead::{Aead, KeyInit, OsRng},
+    aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use rand::RngCore;
+use rand::TryRng;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
@@ -60,7 +60,7 @@ impl EncryptionService {
     /// 生成新的主密钥
     pub fn generate_master_key() -> [u8; 32] {
         let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
+        rand::rngs::SysRng.try_fill_bytes(&mut key).expect("系统随机数不可用");
         key
     }
 
@@ -78,7 +78,7 @@ impl EncryptionService {
     /// 生成随机 Nonce
     fn generate_nonce() -> [u8; 12] {
         let mut nonce = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce);
+        rand::rngs::SysRng.try_fill_bytes(&mut nonce).expect("系统随机数不可用");
         nonce
     }
 
@@ -90,7 +90,7 @@ impl EncryptionService {
             EncryptionAlgorithm::Aes256Gcm => {
                 let cipher = Aes256Gcm::new_from_slice(&self.master_key)
                     .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                let nonce_obj = Nonce::from_slice(&nonce);
+                let nonce_obj = &Nonce::try_from(&nonce[..]).expect("nonce 长度不对");
                 let ciphertext = cipher
                     .encrypt(nonce_obj, plaintext)
                     .map_err(|e| anyhow!("Encryption failed: {}", e))?;
@@ -106,7 +106,7 @@ impl EncryptionService {
                 use chacha20poly1305::{ChaCha20Poly1305, KeyInit as ChaChaKeyInit};
                 let cipher = ChaCha20Poly1305::new_from_slice(&self.master_key)
                     .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                let nonce_obj = chacha20poly1305::Nonce::from_slice(&nonce);
+                let nonce_obj = &chacha20poly1305::Nonce::try_from(&nonce[..]).expect("nonce 长度不对");
                 let ciphertext = cipher
                     .encrypt(nonce_obj, plaintext)
                     .map_err(|e| anyhow!("Encryption failed: {}", e))?;
@@ -127,7 +127,7 @@ impl EncryptionService {
             EncryptionAlgorithm::Aes256Gcm => {
                 let cipher = Aes256Gcm::new_from_slice(&self.master_key)
                     .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                let nonce = Nonce::from_slice(&encrypted.nonce);
+                let nonce = &Nonce::try_from(&encrypted.nonce[..]).expect("nonce 长度不对");
                 let plaintext = cipher
                     .decrypt(nonce, encrypted.ciphertext.as_ref())
                     .map_err(|e| anyhow!("Decryption failed: {}", e))?;
@@ -137,7 +137,7 @@ impl EncryptionService {
                 use chacha20poly1305::{ChaCha20Poly1305, KeyInit as ChaChaKeyInit};
                 let cipher = ChaCha20Poly1305::new_from_slice(&self.master_key)
                     .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                let nonce = chacha20poly1305::Nonce::from_slice(&encrypted.nonce);
+                let nonce = &chacha20poly1305::Nonce::try_from(&encrypted.nonce[..]).expect("nonce 长度不对");
                 let plaintext = cipher
                     .decrypt(nonce, encrypted.ciphertext.as_ref())
                     .map_err(|e| anyhow!("Decryption failed: {}", e))?;
@@ -184,7 +184,7 @@ impl EncryptionService {
 
             // 派生块 Nonce
             let chunk_nonce = Self::derive_chunk_nonce(&master_nonce, chunk_index);
-            let nonce = Nonce::from_slice(&chunk_nonce);
+            let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
 
             // 加密当前块
             let ciphertext = cipher
@@ -269,7 +269,7 @@ impl EncryptionService {
 
             // 派生块 Nonce
             let chunk_nonce = Self::derive_chunk_nonce(&master_nonce, chunk_index);
-            let nonce = Nonce::from_slice(&chunk_nonce);
+            let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
 
             // 加密当前块
             let ciphertext = cipher
@@ -417,7 +417,7 @@ impl EncryptionService {
             reader.read_exact(&mut ciphertext)?;
 
             // 解密
-            let nonce = Nonce::from_slice(&chunk_nonce);
+            let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
             let plaintext = cipher
                 .decrypt(nonce, ciphertext.as_ref())
                 .map_err(|e| anyhow!("Chunk {} decryption failed: {}", chunk_index, e))?;
@@ -492,7 +492,7 @@ impl EncryptionService {
             reader.read_exact(&mut ciphertext)?;
 
             // 解密
-            let nonce = Nonce::from_slice(&chunk_nonce);
+            let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
             let plaintext = cipher
                 .decrypt(nonce, ciphertext.as_ref())
                 .map_err(|e| anyhow!("Chunk {} decryption failed: {}", chunk_index, e))?;
@@ -703,7 +703,7 @@ impl StreamingEncryptionService {
     /// 生成随机 Nonce
     fn generate_nonce() -> [u8; 12] {
         let mut nonce = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce);
+        rand::rngs::SysRng.try_fill_bytes(&mut nonce).expect("系统随机数不可用");
         nonce
     }
 
@@ -763,7 +763,7 @@ impl StreamingEncryptionService {
                 EncryptionAlgorithm::Aes256Gcm => {
                     let cipher = Aes256Gcm::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = Nonce::from_slice(&chunk_nonce);
+                    let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .encrypt(nonce, &buffer[..bytes_read])
                         .map_err(|e| anyhow!("Chunk {} encryption failed: {}", chunk_index, e))?
@@ -772,7 +772,7 @@ impl StreamingEncryptionService {
                     use chacha20poly1305::{ChaCha20Poly1305, KeyInit as ChaChaKeyInit};
                     let cipher = ChaCha20Poly1305::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = chacha20poly1305::Nonce::from_slice(&chunk_nonce);
+                    let nonce = &chacha20poly1305::Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .encrypt(nonce, &buffer[..bytes_read])
                         .map_err(|e| anyhow!("Chunk {} encryption failed: {}", chunk_index, e))?
@@ -863,7 +863,7 @@ impl StreamingEncryptionService {
                 EncryptionAlgorithm::Aes256Gcm => {
                     let cipher = Aes256Gcm::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = Nonce::from_slice(&chunk_nonce);
+                    let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .decrypt(nonce, ciphertext.as_ref())
                         .map_err(|e| anyhow!("Chunk {} decryption failed: {}", chunk_index, e))?
@@ -872,7 +872,7 @@ impl StreamingEncryptionService {
                     use chacha20poly1305::{ChaCha20Poly1305, KeyInit as ChaChaKeyInit};
                     let cipher = ChaCha20Poly1305::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = chacha20poly1305::Nonce::from_slice(&chunk_nonce);
+                    let nonce = &chacha20poly1305::Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .decrypt(nonce, ciphertext.as_ref())
                         .map_err(|e| anyhow!("Chunk {} decryption failed: {}", chunk_index, e))?
@@ -940,7 +940,7 @@ impl StreamingEncryptionService {
                 EncryptionAlgorithm::Aes256Gcm => {
                     let cipher = Aes256Gcm::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = Nonce::from_slice(&chunk_nonce);
+                    let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .encrypt(nonce, &buffer[..bytes_read])
                         .map_err(|e| anyhow!("Chunk {} encryption failed: {}", chunk_index, e))?
@@ -949,7 +949,7 @@ impl StreamingEncryptionService {
                     use chacha20poly1305::{ChaCha20Poly1305, KeyInit as ChaChaKeyInit};
                     let cipher = ChaCha20Poly1305::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = chacha20poly1305::Nonce::from_slice(&chunk_nonce);
+                    let nonce = &chacha20poly1305::Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .encrypt(nonce, &buffer[..bytes_read])
                         .map_err(|e| anyhow!("Chunk {} encryption failed: {}", chunk_index, e))?
@@ -1053,7 +1053,7 @@ impl StreamingEncryptionService {
                 EncryptionAlgorithm::Aes256Gcm => {
                     let cipher = Aes256Gcm::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = Nonce::from_slice(&chunk_nonce);
+                    let nonce = &Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .decrypt(nonce, ciphertext.as_ref())
                         .map_err(|e| anyhow!("Chunk {} decryption failed: {}", chunk_index, e))?
@@ -1062,7 +1062,7 @@ impl StreamingEncryptionService {
                     use chacha20poly1305::{ChaCha20Poly1305, KeyInit as ChaChaKeyInit};
                     let cipher = ChaCha20Poly1305::new_from_slice(&self.master_key)
                         .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
-                    let nonce = chacha20poly1305::Nonce::from_slice(&chunk_nonce);
+                    let nonce = &chacha20poly1305::Nonce::try_from(&chunk_nonce[..]).expect("nonce 长度不对");
                     cipher
                         .decrypt(nonce, ciphertext.as_ref())
                         .map_err(|e| anyhow!("Chunk {} decryption failed: {}", chunk_index, e))?

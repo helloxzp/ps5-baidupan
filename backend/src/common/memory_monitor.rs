@@ -80,7 +80,8 @@ pub struct MemoryMonitor {
     peak_usage: AtomicU64,
     /// 系统信息实例
     #[cfg(feature = "memory-stats")]
-    system: RwLock<System>,
+    /// None：这个平台 sysinfo 用不了，内存读数恒为 0
+    system: RwLock<Option<System>>,
     /// 当前进程 ID
     #[cfg(feature = "memory-stats")]
     pid: Pid,
@@ -94,9 +95,11 @@ impl MemoryMonitor {
         #[cfg(feature = "memory-stats")]
         let pid = Pid::from_u32(std::process::id());
         #[cfg(feature = "memory-stats")]
-        let mut system = System::new();
+        let mut system = System::new().ok();
         #[cfg(feature = "memory-stats")]
-        system.refresh_process(pid);
+        if let Some(system) = system.as_mut() {
+            system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        }
 
         Self {
             sample_interval: config.sample_interval,
@@ -156,8 +159,9 @@ impl MemoryMonitor {
     /// 获取当前内存使用量（字节）
     #[cfg(feature = "memory-stats")]
     pub fn current_usage(&self) -> u64 {
-        let mut system = self.system.write();
-        system.refresh_process(self.pid);
+        let mut guard = self.system.write();
+        let Some(system) = guard.as_mut() else { return 0 };
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[self.pid]), true);
 
         system
             .process(self.pid)

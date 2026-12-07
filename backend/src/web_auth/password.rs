@@ -3,7 +3,7 @@
 //! 提供密码哈希、验证和强度检查功能，使用 Argon2id 算法。
 
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
     Argon2,
 };
 
@@ -30,11 +30,8 @@ impl PasswordManager {
     /// let hash = PasswordManager::hash_password("my_secure_password")?;
     /// ```
     pub fn hash_password(password: &str) -> Result<String, WebAuthError> {
-        let salt = SaltString::generate(&mut OsRng);
-        let argon2 = Argon2::default();
-
-        argon2
-            .hash_password(password.as_bytes(), &salt)
+        // 盐由 argon2 用系统随机数生成
+        PasswordHasher::<PasswordHash>::hash_password(&Argon2::default(), password.as_bytes())
             .map(|hash| hash.to_string())
             .map_err(|e| WebAuthError::HashError(e.to_string()))
     }
@@ -57,7 +54,7 @@ impl PasswordManager {
 
         match argon2.verify_password(password.as_bytes(), &parsed_hash) {
             Ok(()) => Ok(true),
-            Err(argon2::password_hash::Error::Password) => Ok(false),
+            Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
             Err(e) => Err(WebAuthError::HashError(e.to_string())),
         }
     }

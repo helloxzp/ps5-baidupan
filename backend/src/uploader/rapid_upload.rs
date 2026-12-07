@@ -96,8 +96,8 @@ impl RapidUploadChecker {
             }
         }
 
-        let content_md5 = format!("{:x}", full_hasher.compute());
-        let slice_md5 = format!("{:x}", slice_hasher.compute());
+        let content_md5 = format!("{:x}", full_hasher.finalize());
+        let slice_md5 = format!("{:x}", slice_hasher.finalize());
 
         debug!(
             "文件哈希计算完成: path={:?}, size={}, content_md5={}, slice_md5={}",
@@ -223,7 +223,7 @@ impl RapidUploadChecker {
                 hasher.consume(&buffer[..bytes_read]);
             }
 
-            let md5 = format!("{:x}", hasher.compute());
+            let md5 = format!("{:x}", hasher.finalize());
             let block_list = vec![md5];
             let json = serde_json::to_string(&block_list)?;
 
@@ -263,7 +263,7 @@ impl RapidUploadChecker {
                 bytes_in_block += bytes_read as u64;
             }
 
-            let md5 = format!("{:x}", hasher.compute());
+            let md5 = format!("{:x}", hasher.finalize());
             block_md5s.push(md5);
 
             debug!(

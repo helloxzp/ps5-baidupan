@@ -269,7 +269,7 @@ describe('CrossAccountTransferDialog', () => {
     footerButton('查看下载').click()
     await flush()
     expect(router.push).toHaveBeenCalledWith('/downloads')
-    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([false])
+    expect(wrapper.emitted('update:modelValue')?.slice(-1)[0]).toEqual([false])
 
     wrapper.unmount()
   })

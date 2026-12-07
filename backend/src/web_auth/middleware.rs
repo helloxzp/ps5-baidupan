@@ -236,7 +236,6 @@ impl OptionalAuthenticatedUser {
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 
-#[axum::async_trait]
 impl<S> FromRequestParts<S> for AuthenticatedUser
 where
     S: Send + Sync,
@@ -257,7 +256,6 @@ where
     }
 }
 
-#[axum::async_trait]
 impl<S> FromRequestParts<S> for OptionalAuthenticatedUser
 where
     S: Send + Sync,

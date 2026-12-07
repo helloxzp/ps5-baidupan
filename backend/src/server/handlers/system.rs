@@ -10,7 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::process::Command;
 
-use axum::{extract::ConnectInfo, http::HeaderMap, Json};
+use axum::{extract::ConnectInfo, http::HeaderMap, Extension, Json};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -103,10 +103,10 @@ fn check_capability(peer: Option<SocketAddr>, headers: &HeaderMap) -> Result<(),
 
 /// GET /api/v1/system/open-folder
 pub async fn get_open_folder_capability(
-    peer: Option<ConnectInfo<SocketAddr>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Json<ApiResponse<OpenFolderCapability>> {
-    let result = check_capability(peer.map(|c| c.0), &headers);
+    let result = check_capability(peer.map(|c| c.0 .0), &headers);
     Json(ApiResponse::success(OpenFolderCapability {
         supported: result.is_ok(),
         reason: result.err(),
@@ -115,11 +115,11 @@ pub async fn get_open_folder_capability(
 
 /// POST /api/v1/system/open-folder
 pub async fn open_local_folder(
-    peer: Option<ConnectInfo<SocketAddr>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(req): Json<OpenFolderRequest>,
 ) -> Json<ApiResponse<()>> {
-    if let Err(reason) = check_capability(peer.map(|c| c.0), &headers) {
+    if let Err(reason) = check_capability(peer.map(|c| c.0 .0), &headers) {
         return Json(ApiResponse::error(403, reason));
     }
 

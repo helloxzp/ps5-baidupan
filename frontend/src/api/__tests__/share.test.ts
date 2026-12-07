@@ -35,7 +35,7 @@ describe('modifyShareExpire', () => {
 
   it('选项与网页端一致（无自定义日期）', () => {
     expect(SHARE_EXPIRE_OPTIONS.map((o) => o.days)).toEqual([1, 3, 7, 30, -1])
-    expect(SHARE_EXPIRE_OPTIONS.at(-1)!.label).toBe('永久有效')
+    expect(SHARE_EXPIRE_OPTIONS.slice(-1)[0].label).toBe('永久有效')
   })
 })
 

@@ -1785,7 +1785,7 @@ describe('ShareFileSelector 分页请求所有权', () => {
       await flushPromises()
       await wrapper.get('.el-scrollbar__wrap').trigger('scroll')
       await flushPromises()
-      expect(transfer.previewShareFiles.mock.calls.at(-1)?.[0].page).toBe(2)
+      expect(transfer.previewShareFiles.mock.calls.slice(-1)[0]?.[0].page).toBe(2)
 
       itemByName('剧集').click()
       await flushPromises()
@@ -1794,7 +1794,7 @@ describe('ShareFileSelector 分页请求所有权', () => {
       await wrapper.get('.el-scrollbar__wrap').trigger('scroll')
       await flushPromises()
 
-      expect(transfer.previewShareFiles.mock.calls.at(-1)?.[0].page).toBe(3)
+      expect(transfer.previewShareFiles.mock.calls.slice(-1)[0]?.[0].page).toBe(3)
       expect(renderedNames()).toContain('末页.mp4')
       expect(renderedNames()).toContain('000.mp4')
     } finally {

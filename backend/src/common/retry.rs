@@ -16,7 +16,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use rand::Rng;
+use rand::RngExt;
 use tracing::warn;
 
 /// 最大重试次数（不含首次尝试）。共 `1 + PCS_RETRY_MAX_RETRIES` 次尝试。
@@ -69,7 +69,7 @@ fn backoff_delay(attempt: u32) -> Duration {
     let base_ms = (base_secs * 1000) as i64;
     let jitter_span = (base_ms as f64 * PCS_RETRY_JITTER_RATIO) as i64;
     let jitter = if jitter_span > 0 {
-        rand::thread_rng().gen_range(-jitter_span..=jitter_span)
+        rand::rng().random_range(-jitter_span..=jitter_span)
     } else {
         0
     };

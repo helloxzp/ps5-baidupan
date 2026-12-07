@@ -7817,7 +7817,7 @@ impl DownloadManager {
         // 🔥 恢复跨任务跳转字段
         task.transfer_task_id = recovery_info.transfer_task_id.clone();
 
-        let completed_count = recovery_info.completed_chunks.len();
+        let completed_count = recovery_info.completed_chunks.count();
         info!(
             "恢复下载任务: id={}, 文件={:?}, 已完成 {}/{} 分片 ({:.1}%), partial_chunks={}, group_id={:?}{}",
             task_id,

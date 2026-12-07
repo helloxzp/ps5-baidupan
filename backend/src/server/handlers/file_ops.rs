@@ -245,7 +245,7 @@ fn hash_file(path: &Path, kind: &str, p: &Progress) -> io::Result<String> {
         }
         p.add(n as u64)?;
     }
-    Ok(if kind == "md5" { format!("{:x}", md5.compute()) } else { format!("{:08X}", crc.finalize()) })
+    Ok(if kind == "md5" { format!("{:x}", md5.finalize()) } else { format!("{:08X}", crc.finalize()) })
 }
 
 // ---- 粘贴 ----
@@ -353,7 +353,7 @@ pub async fn compress(State(state): State<AppState>, Query(scope): Query<Scope>,
 /// 把 src（文件或整个文件夹，压缩包里以它的名字为顶层）压缩到 dest。level 为 None 时只打包不压缩。
 /// 符号链接跳过。
 fn zip_tree(src: &Path, dest: &Path, level: Option<i32>, p: &Progress) -> io::Result<String> {
-    use zip::write::FileOptions;
+    use zip::write::SimpleFileOptions;
     use zip::CompressionMethod;
     p.total.store(crate::filesystem::ops::tree_size(src), Ordering::Relaxed);
     let base = src.parent().unwrap_or(Path::new("/"));
@@ -365,9 +365,9 @@ fn zip_tree(src: &Path, dest: &Path, level: Option<i32>, p: &Progress) -> io::Re
         let entry = entry?;
         let name = entry.path().strip_prefix(base).unwrap_or(entry.path()).to_string_lossy().into_owned();
         let meta = entry.metadata()?;
-        let opts = FileOptions::default()
+        let opts = SimpleFileOptions::default()
             .compression_method(method)
-            .compression_level(level)
+            .compression_level(level.map(i64::from))
             .unix_permissions(meta.mode() & 0o7777)
             .large_file(meta.len() >= u32::MAX as u64);
         if entry.file_type().is_dir() {

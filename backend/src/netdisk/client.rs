@@ -4391,7 +4391,7 @@ impl NetdiskClient {
 
     /// 分块删除批次之间的等待:基础间隔 ± 抖动（避免固定节奏被频率风控识别）。
     fn delete_batch_delay() -> std::time::Duration {
-        use rand::Rng;
+        use rand::RngExt;
         let base = std::env::var("BAIDUPCS_DELETE_BATCH_DELAY_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -4403,7 +4403,7 @@ impl NetdiskClient {
             .unwrap_or(DELETE_BATCH_JITTER_RATIO);
         let delta = (base as f64 * ratio) as i64;
         let offset = if delta > 0 {
-            rand::thread_rng().gen_range(-delta..=delta)
+            rand::rng().random_range(-delta..=delta)
         } else {
             0
         };
@@ -4413,7 +4413,7 @@ impl NetdiskClient {
 
     /// errno=132 退避重试的第 `attempt`（从 0 起）次等待:base × 2^attempt ± 抖动。
     fn delete_risk_backoff_delay(attempt: u32) -> std::time::Duration {
-        use rand::Rng;
+        use rand::RngExt;
         let base = std::env::var("BAIDUPCS_DELETE_RISK_BACKOFF_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -4422,7 +4422,7 @@ impl NetdiskClient {
         let scaled = base.saturating_mul(factor);
         let delta = (scaled / 4) as i64; // ±25% 抖动
         let offset = if delta > 0 {
-            rand::thread_rng().gen_range(-delta..=delta)
+            rand::rng().random_range(-delta..=delta)
         } else {
             0
         };
@@ -4590,7 +4590,7 @@ impl NetdiskClient {
     /// 复用 `query_transfer_task` 的阶梯式退避策略；最多 60 次仍未完成时返回
     /// `Failed { still_running=true }`。
     async fn query_filemanager_task(&self, taskid: i64) -> Result<FileOperationOutcome> {
-        use rand::Rng;
+        use rand::RngExt;
         const MAX_ATTEMPTS: u32 = 60;
 
         // filemanager 的 taskquery 不需要 bdstoken / shareid / from（与 transfer 任务查询不同），
@@ -4627,8 +4627,8 @@ impl NetdiskClient {
                     6..=10 => (2000, 400),
                     _ => (5000, 1000),
                 };
-                let mut rng = rand::thread_rng();
-                let jitter = rng.gen_range(-(jitter_ms as i64)..=(jitter_ms as i64));
+                let mut rng = rand::rng();
+                let jitter = rng.random_range(-(jitter_ms as i64)..=(jitter_ms as i64));
                 ((base_ms as i64 + jitter).max(0)) as u64
             };
             if delay_ms > 0 {

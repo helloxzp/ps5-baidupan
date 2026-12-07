@@ -107,7 +107,7 @@ pub fn collect_transfer_entries(list: &[Value]) -> (Vec<String>, Vec<String>, Ve
 ///
 /// 抖动是为了避免多任务同时轮询打出整齐的请求波形触发风控。
 pub fn poll_delay_ms(attempt: u32) -> u64 {
-    use rand::Rng;
+    use rand::RngExt;
 
     if attempt <= 1 {
         return 0;
@@ -119,8 +119,8 @@ pub fn poll_delay_ms(attempt: u32) -> u64 {
         _ => (5000, 1000),
     };
 
-    let mut rng = rand::thread_rng();
-    let jitter = rng.gen_range(-jitter_ms..=jitter_ms);
+    let mut rng = rand::rng();
+    let jitter = rng.random_range(-jitter_ms..=jitter_ms);
     (base_ms + jitter).max(0) as u64
 }
 

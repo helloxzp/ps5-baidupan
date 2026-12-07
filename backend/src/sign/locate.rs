@@ -68,7 +68,7 @@ impl LocateSign {
         let mut bduss_hasher = Sha1::new();
         bduss_hasher.update(bduss.as_bytes());
         let bduss_hash = bduss_hasher.finalize();
-        let bduss_hex = format!("{:x}", bduss_hash);
+        let bduss_hex = hex::encode(bduss_hash);
 
         // 步骤2: 组合签名
         let mut rand_hasher = Sha1::new();
@@ -82,7 +82,7 @@ impl LocateSign {
         rand_hasher.update(self.devuid.as_bytes());
 
         let rand_hash = rand_hasher.finalize();
-        self.rand = format!("{:x}", rand_hash);
+        self.rand = hex::encode(rand_hash);
     }
 
     /// 生成 URL 查询参数字符串

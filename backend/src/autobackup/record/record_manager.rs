@@ -910,7 +910,7 @@ pub fn calculate_full_md5(path: &Path) -> Result<String> {
         context.consume(&buffer[..bytes_read]);
     }
 
-    let digest = context.compute();
+    let digest = context.finalize();
     Ok(format!("{:x}", digest))
 }
 

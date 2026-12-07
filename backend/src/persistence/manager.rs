@@ -1020,7 +1020,7 @@ impl PersistenceManager {
     /// 分片的写锁期间清空缓存并删除 WAL，与刷写循环互斥，避免旧记录被写回。
     pub fn reset_download_progress(&self, task_id: &str) {
         if let Some(mut info) = self.tasks.get_mut(task_id) {
-            info.completed_chunks.clear();
+            info.completed_chunks.make_empty();
             info.partial_progress.clear();
             info.wal_cache.lock().clear();
             if let Err(e) = delete_wal_file(&self.wal_dir, task_id) {

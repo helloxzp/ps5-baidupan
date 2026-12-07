@@ -9,7 +9,7 @@ use crate::web_auth::error::WebAuthError;
 use crate::web_auth::types::{StoredRefreshToken, TokenClaims, TokenPair};
 use dashmap::DashMap;
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
-use rand::Rng;
+use rand::RngExt;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,9 +56,12 @@ impl TokenService {
     /// # Arguments
     /// * `jwt_secret` - JWT 签名密钥，如果为空则自动生成
     pub fn new(jwt_secret: Option<String>) -> Self {
-        let secret = jwt_secret.unwrap_or_else(Self::generate_random_secret);
-        let encoding_key = EncodingKey::from_secret(secret.as_bytes());
-        let decoding_key = DecodingKey::from_secret(secret.as_bytes());
+        // 空密钥 jsonwebtoken 不接受（以前会用空密钥签名），也当作没设置
+        let secret = jwt_secret
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(Self::generate_random_secret);
+        let encoding_key = EncodingKey::from_secret(secret.as_bytes()).expect("密钥非空");
+        let decoding_key = DecodingKey::from_secret(secret.as_bytes()).expect("密钥非空");
 
         Self {
             refresh_tokens: DashMap::new(),
@@ -71,8 +74,8 @@ impl TokenService {
 
     /// 生成随机密钥
     fn generate_random_secret() -> String {
-        let mut rng = rand::thread_rng();
-        let bytes: Vec<u8> = (0..32).map(|_| rng.gen()).collect();
+        let mut rng = rand::rng();
+        let bytes: Vec<u8> = (0..32).map(|_| rng.random()).collect();
         hex::encode(bytes)
     }
 
@@ -268,8 +271,8 @@ impl TokenService {
 
     /// 生成 Refresh Token
     fn generate_refresh_token(&self) -> String {
-        let mut rng = rand::thread_rng();
-        let random_bytes: Vec<u8> = (0..REFRESH_TOKEN_RANDOM_LENGTH).map(|_| rng.gen()).collect();
+        let mut rng = rand::rng();
+        let random_bytes: Vec<u8> = (0..REFRESH_TOKEN_RANDOM_LENGTH).map(|_| rng.random()).collect();
         format!("{}{}", REFRESH_TOKEN_PREFIX, hex::encode(random_bytes))
     }
 

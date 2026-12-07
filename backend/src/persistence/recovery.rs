@@ -45,7 +45,7 @@ pub struct RecoveredTask {
 impl RecoveredTask {
     /// 获取已完成的分片数
     pub fn completed_count(&self) -> usize {
-        self.completed_chunks.len()
+        self.completed_chunks.count()
     }
 
     /// 获取总分片数
@@ -852,7 +852,7 @@ impl UploadRecoveryInfo {
 
     /// 获取已完成的分片数
     pub fn completed_count(&self) -> usize {
-        self.completed_chunks.len()
+        self.completed_chunks.count()
     }
 
     /// 计算已上传的字节数

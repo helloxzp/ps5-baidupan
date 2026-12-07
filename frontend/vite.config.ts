@@ -38,14 +38,19 @@ export default defineConfig({
     }
   },
   build: {
-    rollupOptions: {
+    // 保持 Vite 6 的默认浏览器目标（Vite 7+ 默认提到 chrome111/safari16.4），老浏览器照常能开
+    target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
+    rolldownOptions: {
       output: {
         // 拆分大体积第三方依赖，避免全部打进单个 index chunk（原 ~1.2MB，触发
         // Vite 500KB 警告）。vue 全家桶与 element-plus 各自成块，利于浏览器并行
         // 加载与长效缓存（业务代码改动不会让 vendor chunk 失效）。
-        manualChunks: {
-          vue: ['vue', 'vue-router', 'pinia'],
-          'element-plus': ['element-plus', '@element-plus/icons-vue']
+        // Vite 8（Rolldown）不再支持 manualChunks 的对象写法，改用 codeSplitting.groups。
+        codeSplitting: {
+          groups: [
+            { name: 'vue', test: /[\\/]node_modules[\\/](vue|@vue|vue-router|pinia)[\\/]/ },
+            { name: 'element-plus', test: /[\\/]node_modules[\\/](element-plus|@element-plus)[\\/]/ }
+          ]
         }
       }
     }

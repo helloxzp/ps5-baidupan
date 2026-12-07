@@ -1087,7 +1087,7 @@ impl TaskPersistenceInfo {
 
     /// 获取已完成的分片数
     pub fn completed_count(&self) -> usize {
-        self.completed_chunks.len()
+        self.completed_chunks.count()
     }
 
     /// 检查分片是否已完成

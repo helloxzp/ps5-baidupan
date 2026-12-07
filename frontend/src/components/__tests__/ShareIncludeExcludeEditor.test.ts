@@ -95,7 +95,7 @@ function visibleSelectDropdownItems(): HTMLElement[] {
     if ((el as HTMLElement).style.display === 'none') return false
     return true
   })
-  const popper = poppers.at(-1)
+  const popper = poppers.slice(-1)[0]
   if (!popper) return []
   return Array.from(popper.querySelectorAll<HTMLElement>('.el-select-dropdown__item:not(.is-disabled-hidden)'))
 }

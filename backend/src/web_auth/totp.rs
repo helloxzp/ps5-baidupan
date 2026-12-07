@@ -2,7 +2,7 @@
 //!
 //! 提供 TOTP 密钥生成、QR 码生成和验证功能，遵循 RFC 6238 标准。
 
-use totp_rs::{Algorithm, Secret, TOTP};
+use totp_rs::{Algorithm, Builder, Secret, Totp};
 
 use super::error::WebAuthError;
 
@@ -27,26 +27,24 @@ impl TOTPManager {
     /// # Returns
     /// * Base32 编码的密钥字符串
     pub fn generate_secret() -> String {
-        let secret = Secret::generate_secret();
-        secret.to_encoded().to_string()
+        Secret::generate().to_base32()
     }
 
     /// 创建 TOTP 实例
-    fn create_totp(secret: &str, issuer: &str, account: &str) -> Result<TOTP, WebAuthError> {
-        let secret_bytes = Secret::Encoded(secret.to_string())
-            .to_bytes()
+    fn create_totp(secret: &str, issuer: &str, account: &str) -> Result<Totp, WebAuthError> {
+        let secret = Secret::try_from_base32(secret)
             .map_err(|e| WebAuthError::TotpError(format!("无效的密钥格式: {}", e)))?;
 
-        TOTP::new(
-            Algorithm::SHA1,
-            TOTP_DIGITS,
-            TOTP_SKEW,
-            TOTP_STEP,
-            secret_bytes,
-            Some(issuer.to_string()),
-            account.to_string(),
-        )
-        .map_err(|e| WebAuthError::TotpError(format!("创建 TOTP 失败: {}", e)))
+        Builder::new()
+            .with_algorithm(Algorithm::SHA1)
+            .with_digits(TOTP_DIGITS as u8)
+            .with_skew(TOTP_SKEW as u16)
+            .with_step_duration(TOTP_STEP)
+            .with_secret(secret)
+            .with_issuer(Some(issuer))
+            .with_account_name(account)
+            .build()
+            .map_err(|e| WebAuthError::TotpError(format!("创建 TOTP 失败: {}", e)))
     }
 
     /// 生成 QR 码（Base64 PNG）
@@ -66,7 +64,7 @@ impl TOTPManager {
     ) -> Result<String, WebAuthError> {
         let totp = Self::create_totp(secret, issuer, account)?;
 
-        let base64 = totp.get_qr_base64()
+        let base64 = totp.to_qr_base64()
             .map_err(|e| WebAuthError::TotpError(format!("生成 QR 码失败: {}", e)))?;
         
         // 返回完整的 data URL，以便前端直接在 <img> 标签中使用
@@ -84,7 +82,8 @@ impl TOTPManager {
     /// * `Ok(String)` - otpauth:// URI
     pub fn get_uri(secret: &str, issuer: &str, account: &str) -> Result<String, WebAuthError> {
         let totp = Self::create_totp(secret, issuer, account)?;
-        Ok(totp.get_url())
+        totp.to_url()
+            .map_err(|e| WebAuthError::TotpError(format!("生成 TOTP URI 失败: {}", e)))
     }
 
     /// 验证 TOTP 码
@@ -103,7 +102,7 @@ impl TOTPManager {
         let totp = Self::create_totp(secret, DEFAULT_ISSUER, "user")?;
 
         // totp-rs 的 check_current 已经内置了 skew 容差
-        Ok(totp.check_current(code).unwrap_or(false))
+        Ok(totp.check_current(code).is_some())
     }
 
     /// 获取当前 TOTP 码（用于测试）
@@ -116,8 +115,7 @@ impl TOTPManager {
     pub fn get_current_code(secret: &str) -> Result<String, WebAuthError> {
         let totp = Self::create_totp(secret, DEFAULT_ISSUER, "user")?;
 
-        totp.generate_current()
-            .map_err(|e| WebAuthError::TotpError(format!("生成验证码失败: {}", e)))
+        Ok(totp.generate_current().to_string())
     }
 
     /// 获取指定时间的 TOTP 码（用于测试）
@@ -130,7 +128,7 @@ impl TOTPManager {
     /// * `Ok(String)` - 指定时间的 6 位验证码
     pub fn get_code_at(secret: &str, time: u64) -> Result<String, WebAuthError> {
         let totp = Self::create_totp(secret, DEFAULT_ISSUER, "user")?;
-        Ok(totp.generate(time))
+        Ok(totp.generate(time).to_string())
     }
 
     /// 验证指定时间的 TOTP 码（用于测试）
@@ -145,7 +143,7 @@ impl TOTPManager {
     /// * `Ok(false)` - 验证失败
     pub fn verify_code_at(secret: &str, code: &str, time: u64) -> Result<bool, WebAuthError> {
         let totp = Self::create_totp(secret, DEFAULT_ISSUER, "user")?;
-        Ok(totp.check(code, time))
+        Ok(totp.check(code, time).is_some())
     }
 
     /// 验证密钥格式是否有效
@@ -157,7 +155,7 @@ impl TOTPManager {
     /// * `true` - 密钥格式有效
     /// * `false` - 密钥格式无效
     pub fn is_valid_secret(secret: &str) -> bool {
-        Secret::Encoded(secret.to_string()).to_bytes().is_ok()
+        Secret::try_from_base32(secret).is_ok()
     }
 }
 

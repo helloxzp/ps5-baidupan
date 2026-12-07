@@ -385,6 +385,7 @@ fn extract_zip(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
         zip::result::ZipError::UnsupportedArchive(m) if m == zip::result::ZipError::PASSWORD_REQUIRED => {
             Error::PasswordRequired
         }
+        zip::result::ZipError::InvalidPassword => Error::WrongPassword,
         e => Error::Other(format!("zip: {e}")),
     };
     let mut z = zip::ZipArchive::new(SeekBuf::new(File::open(path)?)).map_err(zip_err)?;
@@ -399,7 +400,7 @@ fn extract_zip(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
         for i in 0..z.len() {
             p.check_cancel()?;
             let mut f = match password {
-                Some(pw) => z.by_index_decrypt(i, pw.as_bytes()).map_err(zip_err)?.map_err(|_| Error::WrongPassword)?,
+                Some(pw) => z.by_index_decrypt(i, pw.as_bytes()).map_err(zip_err)?,
                 None => z.by_index(i).map_err(zip_err)?,
             };
             let out = safe_join(&dest_real, &zip_name(f.name_raw()))?;
@@ -777,7 +778,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("t.zip");
         let mut w = zip::ZipWriter::new(File::create(&src).unwrap());
-        let opt = zip::write::FileOptions::default();
+        let opt = zip::write::SimpleFileOptions::default();
         for i in 0..300 {
             w.start_file(format!("d{}/f{i}.txt", i % 7), opt).unwrap();
             w.write_all(format!("file {i}").as_bytes()).unwrap();

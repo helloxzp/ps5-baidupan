@@ -267,7 +267,7 @@ fn archive_routes() -> Router<baidu_netdisk_rust::server::AppState> {
     Router::new()
         .route("/archive/extract", post(handlers::archive::start_extract))
         .route("/archive/jobs", get(handlers::archive::list_jobs))
-        .route("/archive/jobs/:id/cancel", post(handlers::archive::cancel_job))
+        .route("/archive/jobs/{id}/cancel", post(handlers::archive::cancel_job))
         .merge(pkg_routes())
 }
 
@@ -419,7 +419,7 @@ async fn run() -> anyhow::Result<()> {
         // 🔥 多账号管理 API
         .route("/accounts/list", get(handlers::accounts::list_accounts))
         .route("/accounts/switch", post(handlers::accounts::switch_account))
-        .route("/accounts/:uid", delete(handlers::accounts::delete_account))
+        .route("/accounts/{uid}", delete(handlers::accounts::delete_account))
         // 文件API
         .route("/files", get(handlers::get_file_list))
         .route("/files/search", get(handlers::search_files))
@@ -436,7 +436,7 @@ async fn run() -> anyhow::Result<()> {
                 .get(handlers::cross_account::list_cross_account_jobs),
         )
         .route(
-            "/cross-account/jobs/:id",
+            "/cross-account/jobs/{id}",
             get(handlers::cross_account::get_cross_account_job),
         )
         // 下载API
@@ -445,10 +445,10 @@ async fn run() -> anyhow::Result<()> {
         .route("/downloads/all", get(handlers::get_all_downloads_mixed)) // 新增：统一接口
         .route("/downloads/active", get(handlers::get_active_downloads)) // 🔥 活跃任务（降级轮询）
         .route("/downloads/batch", post(handlers::create_batch_download)) // 批量下载
-        .route("/downloads/:id", get(handlers::get_download))
-        .route("/downloads/:id/pause", post(handlers::pause_download))
-        .route("/downloads/:id/resume", post(handlers::resume_download))
-        .route("/downloads/:id", delete(handlers::delete_download))
+        .route("/downloads/{id}", get(handlers::get_download))
+        .route("/downloads/{id}/pause", post(handlers::pause_download))
+        .route("/downloads/{id}/resume", post(handlers::resume_download))
+        .route("/downloads/{id}", delete(handlers::delete_download))
         .route(
             "/downloads/clear/completed",
             delete(handlers::clear_completed),
@@ -473,21 +473,21 @@ async fn run() -> anyhow::Result<()> {
             "/downloads/folders",
             get(handlers::get_all_folder_downloads),
         )
-        .route("/downloads/folder/:id", get(handlers::get_folder_download))
+        .route("/downloads/folder/{id}", get(handlers::get_folder_download))
         .route(
-            "/downloads/folder/:id/skipped",
+            "/downloads/folder/{id}/skipped",
             get(handlers::get_folder_skipped_files),
         )
         .route(
-            "/downloads/folder/:id/pause",
+            "/downloads/folder/{id}/pause",
             post(handlers::pause_folder_download),
         )
         .route(
-            "/downloads/folder/:id/resume",
+            "/downloads/folder/{id}/resume",
             post(handlers::resume_folder_download),
         )
         .route(
-            "/downloads/folder/:id",
+            "/downloads/folder/{id}",
             delete(handlers::cancel_folder_download),
         )
         // 上传/下载进度摘要（菜单进度轮询）
@@ -495,14 +495,14 @@ async fn run() -> anyhow::Result<()> {
         // 上传API
         .route("/uploads", post(handlers::create_upload))
         .route("/uploads", get(handlers::get_all_uploads))
-        .route("/uploads/:id", get(handlers::get_upload))
-        .route("/uploads/:id/pause", post(handlers::pause_upload))
-        .route("/uploads/:id/resume", post(handlers::resume_upload))
-        .route("/uploads/:id", delete(handlers::delete_upload))
+        .route("/uploads/{id}", get(handlers::get_upload))
+        .route("/uploads/{id}/pause", post(handlers::pause_upload))
+        .route("/uploads/{id}/resume", post(handlers::resume_upload))
+        .route("/uploads/{id}", delete(handlers::delete_upload))
         .route("/uploads/folder", post(handlers::create_folder_upload))
         .route("/uploads/batch", post(handlers::create_batch_upload))
-        .route("/uploads/scan/:id", get(handlers::get_scan_status))
-        .route("/uploads/scan/:id/cancel", post(handlers::cancel_scan))
+        .route("/uploads/scan/{id}", get(handlers::get_scan_status))
+        .route("/uploads/scan/{id}/cancel", post(handlers::cancel_scan))
         .route(
             "/uploads/clear/completed",
             post(handlers::clear_completed_uploads),
@@ -530,9 +530,9 @@ async fn run() -> anyhow::Result<()> {
             "/transfers/cleanup",
             post(handlers::cleanup_orphaned_temp_dirs),
         )
-        .route("/transfers/:id", get(handlers::get_transfer))
-        .route("/transfers/:id", delete(handlers::delete_transfer))
-        .route("/transfers/:id/cancel", post(handlers::cancel_transfer))
+        .route("/transfers/{id}", get(handlers::get_transfer))
+        .route("/transfers/{id}", delete(handlers::delete_transfer))
+        .route("/transfers/{id}/cancel", post(handlers::cancel_transfer))
         // 本地文件系统API
         .route("/fs/list", get(handlers::list_directory))
         .route("/fs/goto", get(handlers::goto_path))
@@ -551,7 +551,7 @@ async fn run() -> anyhow::Result<()> {
         .route("/local-files/paste", post(handlers::file_ops::paste))
         .route("/local-files/zip", post(handlers::file_ops::compress))
         .route("/local-files/jobs", get(handlers::file_ops::list_jobs))
-        .route("/local-files/jobs/:id/cancel", post(handlers::file_ops::cancel_job))
+        .route("/local-files/jobs/{id}/cancel", post(handlers::file_ops::cancel_job))
         .route(
             "/local-files/delete",
             post(handlers::local_files::delete_local_files),
@@ -597,7 +597,7 @@ async fn run() -> anyhow::Result<()> {
             put(handlers::budget::update_vip_recommended),
         )
         .route(
-            "/accounts/:uid/custom_config",
+            "/accounts/{uid}/custom_config",
             put(handlers::budget::update_account_custom_config),
         )
         // 🔥 代理运行状态API
@@ -613,67 +613,67 @@ async fn run() -> anyhow::Result<()> {
             post(handlers::autobackup::create_backup_config),
         )
         .route(
-            "/autobackup/configs/:id",
+            "/autobackup/configs/{id}",
             get(handlers::autobackup::get_backup_config),
         )
         .route(
-            "/autobackup/configs/:id",
+            "/autobackup/configs/{id}",
             put(handlers::autobackup::update_backup_config),
         )
         .route(
-            "/autobackup/configs/:id",
+            "/autobackup/configs/{id}",
             delete(handlers::autobackup::delete_backup_config),
         )
         .route(
-            "/autobackup/configs/:id/enable",
+            "/autobackup/configs/{id}/enable",
             post(handlers::autobackup::enable_backup_config),
         )
         .route(
-            "/autobackup/configs/:id/disable",
+            "/autobackup/configs/{id}/disable",
             post(handlers::autobackup::disable_backup_config),
         )
         .route(
-            "/autobackup/configs/:id/trigger",
+            "/autobackup/configs/{id}/trigger",
             post(handlers::autobackup::trigger_backup),
         )
         .route(
-            "/autobackup/configs/:id/tasks",
+            "/autobackup/configs/{id}/tasks",
             get(handlers::autobackup::list_backup_tasks),
         )
         .route(
-            "/autobackup/tasks/:id",
+            "/autobackup/tasks/{id}",
             get(handlers::autobackup::get_backup_task),
         )
         .route(
-            "/autobackup/tasks/:id/cancel",
+            "/autobackup/tasks/{id}/cancel",
             post(handlers::autobackup::cancel_backup_task),
         )
         .route(
-            "/autobackup/tasks/:id/pause",
+            "/autobackup/tasks/{id}/pause",
             post(handlers::autobackup::pause_backup_task),
         )
         .route(
-            "/autobackup/tasks/:id/resume",
+            "/autobackup/tasks/{id}/resume",
             post(handlers::autobackup::resume_backup_task),
         )
         .route(
-            "/autobackup/tasks/:id",
+            "/autobackup/tasks/{id}",
             delete(handlers::autobackup::delete_backup_task),
         )
         .route(
-            "/autobackup/tasks/:id/files",
+            "/autobackup/tasks/{id}/files",
             get(handlers::autobackup::list_file_tasks),
         )
         .route(
-            "/autobackup/tasks/:task_id/files/:file_task_id/retry",
+            "/autobackup/tasks/{task_id}/files/{file_task_id}/retry",
             post(handlers::autobackup::retry_file_task),
         )
         .route(
-            "/autobackup/configs/:id/sync-state/reset",
+            "/autobackup/configs/{id}/sync-state/reset",
             post(handlers::autobackup::reset_sync_state),
         )
         .route(
-            "/autobackup/configs/:id/sync-state/tombstones",
+            "/autobackup/configs/{id}/sync-state/tombstones",
             get(handlers::autobackup::list_tombstones),
         )
         .route(
@@ -723,49 +723,49 @@ async fn run() -> anyhow::Result<()> {
             post(handlers::create_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id",
+            "/share-sync/subscriptions/{id}",
             get(handlers::get_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id",
+            "/share-sync/subscriptions/{id}",
             put(handlers::update_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id",
+            "/share-sync/subscriptions/{id}",
             delete(handlers::delete_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id/enable",
+            "/share-sync/subscriptions/{id}/enable",
             post(handlers::enable_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id/disable",
+            "/share-sync/subscriptions/{id}/disable",
             post(handlers::disable_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id/trigger",
+            "/share-sync/subscriptions/{id}/trigger",
             post(handlers::trigger_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id/resume",
+            "/share-sync/subscriptions/{id}/resume",
             post(handlers::resume_subscription),
         )
         .route(
-            "/share-sync/subscriptions/:id/cancel-scan",
+            "/share-sync/subscriptions/{id}/cancel-scan",
             post(handlers::share_sync::cancel_scan),
         )
         .route(
-            "/share-sync/subscriptions/:id/runs",
+            "/share-sync/subscriptions/{id}/runs",
             get(handlers::list_runs),
         )
         .route(
-            "/share-sync/subscriptions/:id/subtasks",
+            "/share-sync/subscriptions/{id}/subtasks",
             get(handlers::list_subtasks),
         )
-        .route("/share-sync/runs/:id", get(handlers::get_run))
-        .route("/share-sync/runs/:id/items", get(handlers::list_run_items))
+        .route("/share-sync/runs/{id}", get(handlers::get_run))
+        .route("/share-sync/runs/{id}/items", get(handlers::list_run_items))
         .route(
-            "/share-sync/subscriptions/:id/snapshots/latest",
+            "/share-sync/subscriptions/{id}/snapshots/latest",
             get(handlers::latest_snapshot),
         )
         .route("/share-sync/preview-tree", post(handlers::preview_tree))
@@ -794,15 +794,15 @@ async fn run() -> anyhow::Result<()> {
             post(handlers::cloud_dl::refresh_tasks),
         )
         .route(
-            "/cloud-dl/tasks/:task_id",
+            "/cloud-dl/tasks/{task_id}",
             get(handlers::cloud_dl::query_task),
         )
         .route(
-            "/cloud-dl/tasks/:task_id",
+            "/cloud-dl/tasks/{task_id}",
             delete(handlers::cloud_dl::delete_task),
         )
         .route(
-            "/cloud-dl/tasks/:task_id/cancel",
+            "/cloud-dl/tasks/{task_id}/cancel",
             post(handlers::cloud_dl::cancel_task),
         )
         // 🔥 分享 API
@@ -810,7 +810,7 @@ async fn run() -> anyhow::Result<()> {
         .route("/shares", get(handlers::get_share_list))
         .route("/shares/cancel", post(handlers::cancel_share))
         .route("/shares/expire", post(handlers::modify_share_expire))
-        .route("/shares/:id", get(handlers::get_share_detail))
+        .route("/shares/{id}", get(handlers::get_share_detail))
         // 🔥 系统能力检测 API
         .route(
             "/system/watch-capability",
@@ -910,7 +910,7 @@ async fn run() -> anyhow::Result<()> {
         ;
     // 给系统安装服务读 pkg 文件（令牌即凭证，不走 Web 认证）
     #[cfg(feature = "ps5")]
-    let app = app.route("/pkg-serve/:file", get(handlers::pkg::serve_pkg));
+    let app = app.route("/pkg-serve/{file}", get(handlers::pkg::serve_pkg));
     // The PS5 payload serves the web UI from memory; elsewhere it comes from disk.
     #[cfg(feature = "ps5")]
     let app = app.fallback(ps5::serve_frontend);

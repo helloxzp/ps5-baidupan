@@ -705,7 +705,7 @@ fn compute_file_md5(path: &std::path::Path) -> Result<String> {
         }
         context.consume(&buffer[..bytes_read]);
     }
-    Ok(format!("{:x}", context.compute()))
+    Ok(format!("{:x}", context.finalize()))
 }
 
 #[cfg(test)]

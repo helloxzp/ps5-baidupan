@@ -2,7 +2,7 @@
 //!
 //! 提供恢复码的生成、哈希和验证功能。
 
-use rand::Rng;
+use rand::RngExt;
 
 use super::types::RecoveryCode;
 
@@ -21,22 +21,22 @@ impl RecoveryCodeManager {
     /// # Returns
     /// * 8 个 XXXX-XXXX 格式的恢复码
     pub fn generate_codes() -> Vec<String> {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         (0..RECOVERY_CODE_COUNT)
             .map(|_| Self::generate_single_code(&mut rng))
             .collect()
     }
 
     /// 生成单个恢复码
-    fn generate_single_code<R: Rng>(rng: &mut R) -> String {
+    fn generate_single_code<R: RngExt>(rng: &mut R) -> String {
         let chars: Vec<char> = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".chars().collect();
 
         let part1: String = (0..CODE_SEGMENT_LENGTH)
-            .map(|_| chars[rng.gen_range(0..chars.len())])
+            .map(|_| chars[rng.random_range(0..chars.len())])
             .collect();
 
         let part2: String = (0..CODE_SEGMENT_LENGTH)
-            .map(|_| chars[rng.gen_range(0..chars.len())])
+            .map(|_| chars[rng.random_range(0..chars.len())])
             .collect();
 
         format!("{}-{}", part1, part2)

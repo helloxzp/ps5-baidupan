@@ -19,7 +19,7 @@ export const baseName = (p: string) => p.split(PATH_SEPARATOR_RE).pop() || p
 // 系统目录范围下只有 /data、/user、/mnt/usbN、/mnt/extN 里能改动（同后端 writable）
 export function inUserArea(path: string, strict: boolean): boolean {
   const parts = path.split('/').filter(Boolean)
-  let rootLen = 0
+  let rootLen: number
   if (parts[0] === 'data' || parts[0] === 'user') rootLen = 1
   else if (parts[0] === 'mnt' && /^(usb|ext)\d+$/.test(parts[1] ?? '')) rootLen = 2
   else return false
