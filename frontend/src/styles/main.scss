@@ -160,13 +160,26 @@ $header-control: 28px;
   transition: none !important;
 }
 
-// 挂了 v-loading 的列表容器固定 position: relative。Element Plus 关遮罩时会先撤掉父元素的
-// el-loading-parent--relative，遮罩（absolute; inset: 0）在那一下会铺满整个页面（连侧边栏），看着像整页闪一下
-.file-list,
-.task-container,
-.task-cards,
-.share-card-list {
+// 加载遮罩的宿主：包在可滚动列表外面、自身不滚动的一层。
+// 遮罩是 absolute; inset: 0，挂在滚动容器上会跟着内容滚走（滚过一屏再加载，下半截露出旧内容）；
+// 挂在这层上，inset: 0 就正好是看得见的那块。固定 position: relative 是因为 Element Plus 关遮罩时
+// 会先撤掉 el-loading-parent--relative，那一下遮罩会铺满整个页面（连侧边栏），看着像整页闪一下
+.loading-host {
   position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+// 里面的滚动列表占满这层（原来列表自己的 flex: 1 是相对页面的，现在相对这层）
+.loading-host:not(.loading-host--block) > :not(.el-loading-mask) {
+  flex: 1;
+  min-height: 0;
+}
+// 列表本身是固定高度（如弹窗里的 320px）时，这层只负责定位，按内容撑开
+.loading-host--block {
+  display: block;
+  flex: none;
 }
 
 // 关掉 el-tag 出现 / 消失时的横向展开动画（每次进页面标签都会「弹」一下）：

@@ -78,7 +78,8 @@
     </div>
 
     <!-- 转存任务列表 -->
-    <div class="task-container" v-loading="manualRefreshing">
+    <div class="loading-host" v-loading="manualRefreshing">
+      <div class="task-container">
       <el-empty
           v-if="firstLoadDone && !loading && displayedTasks.length === 0"
           :description="ownerFilter === null ? '暂无转存任务' : '当前过滤条件下暂无转存任务'"
@@ -220,6 +221,7 @@
           </el-collapse>
         </el-card>
       </div>
+    </div>
     </div>
 
     <!-- 新建转存对话框 -->

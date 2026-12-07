@@ -95,13 +95,13 @@
     <LocalFileOps :ops="ops" />
     <!-- 文件列表 -->
     <!-- 加载遮罩盖整个列表区域（同网盘管理），转圈在页面中间而不是贴着表头 -->
-    <div
+    <div class="loading-host" v-loading="showLoading" :class="{ 'is-initial-loading': !firstLoaded }">
+      <div
         class="file-list"
-        v-loading="showLoading"
         @dragover.prevent="dragOver = true"
         @dragleave.prevent="dragOver = false"
         @drop.prevent="dragOver = false; ops.drop($event)"
-        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0, 'is-drag-over': dragOver, 'is-initial-loading': !firstLoaded }"
+        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0, 'is-drag-over': dragOver }"
         ref="fileListRef"
         @scroll="handleScroll"
     >
@@ -244,6 +244,7 @@
 
       <!-- 空状态 -->
       <el-empty v-if="!loading && fileList.length === 0" description="当前目录为空"/>
+    </div>
     </div>
 
 
@@ -433,8 +434,11 @@ async function loadFiles(path: string, append: boolean = false, quiet = false): 
     if (append) {
       fileList.value = [...fileList.value, ...data.entries]
     } else {
+      // 换了目录：新列表出来后回到顶部；刷新当前目录保持位置
+      const dirChanged = data.currentPath !== currentPath.value
       fileList.value = data.entries
       currentPath.value = data.currentPath
+      if (dirChanged && fileListRef.value) fileListRef.value.scrollTop = 0
       if (!rootPath.value) {
         rootPath.value = data.currentPath
       }

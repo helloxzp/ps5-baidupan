@@ -62,7 +62,8 @@
     </div>
 
     <!-- 上传任务列表 -->
-    <div class="task-container" v-loading="manualRefreshing">
+    <div class="loading-host" v-loading="manualRefreshing">
+      <div class="task-container">
       <el-empty v-if="firstLoadDone && !loading && displayedItems.length === 0" :description="ownerFilter === null ? '暂无上传任务' : '当前过滤条件下暂无上传任务'">
         <template #image>
           <el-icon :size="80" color="#909399"><Upload /></el-icon>
@@ -215,6 +216,7 @@
           </div>
         </el-card>
       </div>
+    </div>
     </div>
   </div>
 </template>

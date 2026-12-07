@@ -31,9 +31,10 @@
     </div>
 
     <!-- 内容区 -->
-    <div
+    <div class="loading-host loading-host--block" v-loading="store.loading">
+      <div
         class="content-area"
-        v-loading="store.loading"
+        ref="contentAreaRef"
         @contextmenu="onBlankMenu"
         @dragover="onDragOver"
         @drop="onDrop"
@@ -61,6 +62,7 @@
           @select-all="handleSelectAll"
           @clear-selection="handleClearSelection"
       />
+    </div>
     </div>
 
     <!-- 分页加载更多 -->
@@ -284,6 +286,16 @@ const emit = defineEmits<{
 }>()
 
 const store = useFilePickerStore()
+
+// 进了别的文件夹：新列表出来后回到顶部（store 在请求成功后才改 currentPath，加载中不会先跳）
+const contentAreaRef = ref<HTMLElement | null>(null)
+watch(() => store.currentPath, () => {
+  const area = contentAreaRef.value
+  if (!area) return
+  area.scrollTop = 0
+  const inner = area.querySelector<HTMLElement>('.file-list')
+  if (inner) inner.scrollTop = 0
+}, { flush: 'post' })
 
 // ===== 只浏览模式（下载管理的「打开文件夹」）：右键菜单做本地文件页的大部分操作 =====
 // 这里浏览的是整个文件系统的绝对路径，所以接口固定用系统目录范围（只有 /data、/user、外接盘里能改）

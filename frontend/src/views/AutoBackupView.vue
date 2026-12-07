@@ -1062,7 +1062,8 @@ watch(hasActiveTask, () => {
     </div>
 
     <!-- 配置列表：加载时和网盘管理一样盖遮罩，不整块换成转圈 -->
-    <div v-loading="loading" class="config-container">
+    <div class="loading-host" v-loading="loading">
+      <div class="config-container">
       <el-empty
           v-if="displayedConfigs.length === 0"
           :description="ownerFilter === null ? '暂无备份配置，点击「新建配置」创建第一个备份任务' : '当前过滤条件下暂无备份配置'"
@@ -1237,6 +1238,7 @@ watch(hasActiveTask, () => {
           </div>
         </el-card>
       </div>
+    </div>
     </div>
 
     <!-- 创建配置对话框 -->

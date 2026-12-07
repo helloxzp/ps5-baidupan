@@ -184,7 +184,8 @@
 
     <!-- 移动端卡片列表 -->
     <!-- 刷新时和网盘管理一样：按钮不转圈，列表区域显示加载遮罩 -->
-    <div v-else v-loading="showLoading" class="share-card-list" :class="{ 'is-initial-loading': !initialReady }">
+    <div class="loading-host" v-else v-loading="showLoading" :class="{ 'is-initial-loading': !initialReady }">
+      <div class="share-card-list">
       <div
           v-for="item in shareList"
           :key="item.shareId"
@@ -268,6 +269,7 @@
 
       <!-- 空状态 -->
       <el-empty v-if="shareList.length === 0 && !loading" description="暂无分享记录" />
+    </div>
     </div>
 
     <!-- 分页：百度 /share/record 不返回总数，用 nextpage（has_more）翻页；

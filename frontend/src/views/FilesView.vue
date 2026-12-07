@@ -207,10 +207,10 @@
 
     <!-- 文件列表 -->
     <!-- 加载遮罩挂在整个列表区域上，转圈在正中间（同分享管理） -->
-    <div
+    <div class="loading-host" v-loading="showLoading" :class="{ 'is-initial-loading': !initialReady }">
+      <div
         class="file-list"
-        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0, 'is-initial-loading': !initialReady }"
-        v-loading="showLoading"
+        :class="{ 'has-mobile-batch-bar': isMobile && selectedFiles.length > 0 }"
         ref="fileListRef"
         @scroll="handleScroll"
         @contextmenu="handleBlankContextMenu"
@@ -385,6 +385,7 @@
 
       <!-- 空状态 -->
       <el-empty v-if="!loading && !searchLoading && fileList.length === 0" :description="isSearchMode ? '未找到匹配的文件' : '当前目录为空'"/>
+    </div>
     </div>
 
     <!-- 创建文件夹对话框 -->
@@ -825,6 +826,10 @@ function normalizeDirPath(p: string): string {
 // 目录列表加载结果：not_found 为百度 errno -9（目录不存在）；被更新请求取代或无需加载均视为 ok
 type LoadResult = 'ok' | 'not_found' | 'error'
 
+function scrollListToTop() {
+  if (fileListRef.value) fileListRef.value.scrollTop = 0
+}
+
 // 加载文件列表；silent 时失败不弹错误提示，由调用方处理
 async function loadFiles(
     dir: string,
@@ -835,6 +840,8 @@ async function loadFiles(
   const version = ++fileRequestVersion
   // 请求发起时的账号：记忆目录按账号区分
   const ownerUid = authStore.activeUid
+  // 换了目录：新列表出来后回到顶部（加载前不滚，加载中遮罩跟着可视区域走）；刷新当前目录保持位置
+  const dirChanged = !append && normalizeDirPath(dir) !== normalizeDirPath(currentDir.value)
 
   // 进别的目录且之前来过：先显示缓存，不挡加载遮罩（刷新当前目录不用缓存，列表本来就在）
   const cached = !append && normalizeDirPath(dir) !== normalizeDirPath(currentDir.value)
@@ -843,6 +850,7 @@ async function loadFiles(
   if (cached) {
     fileList.value = cached.list
     currentDir.value = dir
+    scrollListToTop()
     hasMore.value = cached.hasMore
     currentPage.value = cached.page
     selectedFiles.value = []
@@ -879,6 +887,7 @@ async function loadFiles(
     } else {
       fileList.value = data.list
       currentDir.value = dir
+      if (dirChanged) scrollListToTop()
       uiPrefsStore.setLastNetdiskDir(ownerUid, dir)
       syncDirToUrl(dir)
       // 与桌面端 el-table 换数据后清空勾选一致（含切目录 / 刷新 / 排序）

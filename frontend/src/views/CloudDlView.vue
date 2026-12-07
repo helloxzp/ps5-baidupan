@@ -33,7 +33,8 @@
     </div>
 
     <!-- PC端任务列表表格 -->
-    <div v-if="!isMobile" v-loading="showLoading" class="task-container" :class="{ 'is-initial-loading': !initialReady }">
+    <div class="loading-host" v-if="!isMobile" v-loading="showLoading" :class="{ 'is-initial-loading': !initialReady }">
+      <div class="task-container">
       <el-empty
           v-if="!loading && displayedTasks.length === 0"
           description="暂无离线下载任务"
@@ -64,10 +65,12 @@
         </el-table-column>
       </el-table>
     </div>
+    </div>
 
     <!-- 移动端任务卡片列表 -->
     <!-- 刷新时和网盘管理一样：按钮不转圈，列表区域显示加载遮罩 -->
-    <div v-else v-loading="showLoading" class="task-cards" :class="{ 'is-initial-loading': !initialReady }">
+    <div class="loading-host" v-else v-loading="showLoading" :class="{ 'is-initial-loading': !initialReady }">
+      <div class="task-cards">
       <el-empty
           v-if="!loading && displayedTasks.length === 0"
           description="暂无离线下载任务"
@@ -104,6 +107,7 @@
           <el-button size="small" type="danger" @click="handleDelete(task)">删除</el-button>
         </div>
       </div>
+    </div>
     </div>
 
     <!-- 任务详情弹窗 -->
