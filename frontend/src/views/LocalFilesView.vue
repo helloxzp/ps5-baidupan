@@ -5,7 +5,21 @@
       <div class="nav-left">
       <el-radio-group v-model="mode" class="mode-switch" @change="switchMode">
         <el-radio-button value="downloads">下载目录</el-radio-button>
-        <el-radio-button value="all">系统目录</el-radio-button>
+        <!-- 已在系统目录时再点一下：下拉选磁盘（/data、外接盘） -->
+        <el-dropdown ref="volumeMenuRef" trigger="contextmenu" class="volume-dropdown" popper-class="volume-menu" @command="openVolume">
+          <el-radio-button value="all" @click="onAllModeClick">
+            系统目录<el-icon class="volume-arrow"><ArrowDown /></el-icon>
+          </el-radio-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-if="volumes.length === 0" disabled>{{ volumesError || '读取中…' }}</el-dropdown-item>
+              <el-dropdown-item v-for="v in volumes" :key="v.path" :command="v.path" class="volume-item">
+                <span class="volume-path">{{ volumeName(v.path) }}</span>
+                <span class="volume-free">剩余 {{ formatFileSize(v.free_bytes) }} / {{ formatFileSize(v.total_bytes) }}</span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </el-radio-group>
       <el-icon class="crumb-folder"><FolderOpened /></el-icon>
       <el-breadcrumb separator="/" :class="{ 'path-expanded': pathExpanded }">
@@ -183,8 +197,10 @@
       </div>
     </div>
     <!-- 文件列表 -->
+    <!-- 加载遮罩盖整个列表区域（同网盘管理），转圈在页面中间而不是贴着表头 -->
     <div
         class="file-list"
+        v-loading="loading"
         @dragover.prevent="dragOver = true"
         @dragleave.prevent="dragOver = false"
         @drop.prevent="handleDrop"
@@ -195,7 +211,6 @@
       <!-- PC端表格视图 -->
       <el-table
           v-if="!isMobile"
-          v-loading="loading"
           :data="rows"
           style="width: 100%"
           @row-click="handleRowClick"
@@ -272,7 +287,7 @@
       </el-table>
 
       <!-- 移动端卡片视图 -->
-      <div v-else class="mobile-file-list" v-loading="loading">
+      <div v-else class="mobile-file-list">
         <div v-if="parentPath" class="mobile-up-row" @click="navigateToDir(parentPath)">
           <el-icon :size="16"><Back /></el-icon>
           <span>上一级</span>
@@ -528,8 +543,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   listLocalFiles, deleteLocalFiles, isArchiveName, isPkgName, installPkg, listPkgJobs, uploadLocalFile, downloadLocalFile, renameLocalFile, localFileUrl, startExtract, listArchiveJobs, cancelArchiveJob, startZip,
-  setScopeAll, mkdirLocal, statLocal, chmodLocal, startHash, startPaste, listFileJobs, cancelFileJob,
-  type ArchiveJob, type FileEntry, type SortField, type SortOrder, type StatInfo, type FileJob, type PkgInstallJob, type ZipLevel,
+  setScopeAll, listVolumes, mkdirLocal, statLocal, chmodLocal, startHash, startPaste, listFileJobs, cancelFileJob,
+  type ArchiveJob, type Volume, type FileEntry, type SortField, type SortOrder, type StatInfo, type FileJob, type PkgInstallJob, type ZipLevel,
 } from '@/api/localFiles'
 import { formatFileSize, formatTime } from '@/api/filesystem'
 import FilePickerModal from '@/components/FilePicker/FilePickerModal.vue'
@@ -559,9 +574,6 @@ const PATH_SEPARATOR_RE = /[\\/]/
 
 // ===== 下载目录 / 系统目录（整个文件系统），各自记住上次的位置 =====
 type Mode = 'downloads' | 'all'
-// 嵌在别的页面里（下载管理的「打开文件夹」弹窗）时传入要打开的目录：不改地址栏、不记位置
-const props = defineProps<{ initialDir?: string }>()
-const embedded = !!props.initialDir
 const route = useRoute()
 const router = useRouter()
 // 地址栏 ?mode=&dir= 优先（刷新页面原样恢复），没有再用上次记住的
@@ -612,8 +624,29 @@ async function openSavedPath(fromUrl = false) {
   if (saved && saved !== currentPath.value) await loadFiles(saved, false, true)
 }
 
+// ===== 系统目录下的磁盘下拉 =====
+const volumeMenuRef = ref<{ handleOpen: () => void }>()
+const volumes = ref<Volume[]>([])
+const volumesError = ref('')
+function onAllModeClick() {
+  if (mode.value !== 'all') return // 第一次点是切换模式，不弹
+  volumeMenuRef.value?.handleOpen()
+  volumesError.value = ''
+  listVolumes()
+    .then(v => { volumes.value = v; if (!v.length) volumesError.value = '没有找到磁盘' })
+    .catch(() => { volumesError.value = '读取磁盘列表失败' })
+}
+function volumeName(path: string) {
+  if (path === '/data') return '内置存储 /data'
+  if (path.startsWith('/mnt/usb')) return `USB ${path}`
+  return `扩展存储 ${path}`
+}
+function openVolume(path: string) {
+  loadFiles(path)
+}
+
 function switchMode(m: Mode) {
-  if (!embedded) localStorage.setItem('localFiles.mode', m)
+  localStorage.setItem('localFiles.mode', m)
   setScopeAll(m === 'all')
   rootPath.value = ''
   currentPath.value = ''
@@ -661,10 +694,8 @@ async function loadFiles(path: string, append: boolean = false, quiet = false): 
       }
       // 与桌面端 el-table 换数据后清空勾选一致（含切目录 / 刷新 / 排序）
       selectedFiles.value = []
-      if (!embedded) {
-        localStorage.setItem(savedPathKey(), data.currentPath)
-        syncDirToUrl(data.currentPath)
-      }
+      localStorage.setItem(savedPathKey(), data.currentPath)
+      syncDirToUrl(data.currentPath)
     }
 
     hasMore.value = data.hasMore
@@ -1394,24 +1425,8 @@ async function saveMode() {
   }
 }
 
-// 打开指定目录：在下载目录里就用下载目录模式，否则（用户选了别的保存位置）用系统目录模式
-async function openInitialDir(dir: string) {
-  for (const m of ['downloads', 'all'] as Mode[]) {
-    mode.value = m
-    setScopeAll(m === 'all')
-    rootPath.value = ''
-    currentPath.value = ''
-    await loadFiles('')
-    if (m === 'all' || dir === rootPath.value || dir.startsWith(rootPath.value.replace(/\/+$/, '') + '/')) {
-      if (dir !== currentPath.value) await loadFiles(dir)
-      return
-    }
-  }
-}
-
 onMounted(() => {
-  if (props.initialDir) openInitialDir(props.initialDir)
-  else openSavedPath(true)
+  openSavedPath(true)
   resumeRunningJobs()
   watchInstalls()
 })
@@ -1851,7 +1866,7 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
 
 .file-list {
   flex: 1;
-  padding: 20px;
+  padding: 12px 20px 20px; // 表头离工具栏近一些
   overflow: auto;
 }
 
@@ -2203,4 +2218,46 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   }
 }
 
+/* 系统目录按钮外面包了一层下拉：边框 / 圆角按「组里最后一个按钮」来 */
+.mode-switch .volume-dropdown :deep(.el-radio-button .el-radio-button__inner) {
+  border-left: 0;
+  border-radius: 0 var(--el-border-radius-base) var(--el-border-radius-base) 0;
+}
+
+.volume-dropdown :deep(.el-radio-button.is-active .el-radio-button__inner) {
+  box-shadow: -1px 0 0 0 var(--el-color-primary);
+}
+
+.volume-arrow {
+  margin-left: 4px;
+  font-size: 12px;
+  vertical-align: -1px;
+}
+
+/* 下拉菜单挂在 body 上，组件内的 scoped 样式够不着，用 :global */
+:global(.volume-menu .volume-path) {
+  margin-right: 16px;
+}
+
+:global(.volume-menu .volume-free) {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+/* 手机上一行放不下：盘名一行，容量另起一行，不超出屏幕 */
+@media (max-width: 767px) {
+  :global(.volume-menu .volume-item) {
+    flex-direction: column;
+    align-items: flex-start;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    line-height: 1.5;
+  }
+
+  :global(.volume-menu .volume-path),
+  :global(.volume-menu .volume-free) {
+    margin: 0;
+  }
+}
 </style>

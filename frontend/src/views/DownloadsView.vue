@@ -158,14 +158,6 @@
                 <span class="filename">
                     {{ item.type === 'folder' ? item.name : getDisplayFilename(item) }}
                   </span>
-                <el-tag
-                    :type="item.type === 'folder' ? getFolderStatusType(item.status as FolderStatus) : getStatusType(item.status as TaskStatus)"
-                    size="small"
-                >
-                  {{
-                    item.type === 'folder' ? getFolderStatusText(item.status as FolderStatus) : getStatusText(item.status as TaskStatus)
-                  }}
-                </el-tag>
                 <!-- 多账号 chip：只在多账号或非活跃任务上显示 -->
                 <AccountBadge :owner-uid="item.owner_uid" size="small" class="task-account-badge" />
                 <span v-if="item.type === 'folder' && item.status === 'scanning'" class="scanning-hint">
@@ -175,6 +167,16 @@
                 <el-tag v-if="item.is_encrypted" type="info" size="small">
                   <el-icon><Lock /></el-icon>
                   加密文件
+                </el-tag>
+                <!-- 状态标签放在标题行最右边 -->
+                <el-tag
+                    :type="item.type === 'folder' ? getFolderStatusType(item.status as FolderStatus) : getStatusType(item.status as TaskStatus)"
+                    size="small"
+                    class="task-status"
+                >
+                  {{
+                    item.type === 'folder' ? getFolderStatusText(item.status as FolderStatus) : getStatusText(item.status as TaskStatus)
+                  }}
                 </el-tag>
               </div>
               <div class="task-path">
@@ -386,7 +388,13 @@
         <!-- 子任务列表 -->
         <div class="subtasks-container">
           <div class="subtasks-header">
-            <span>子任务列表 ({{ folderDetailDialog.tasks.length }} 个)</span>
+            <span>
+              子任务列表 ({{ folderDetailDialog.tasks.length }} 个)
+              <!-- 后端按空位逐个建子任务（完成一个补一个），还没轮到的文件不在列表里 -->
+              <span v-if="folderDetailDialog.totalFiles > folderDetailDialog.tasks.length" class="subtasks-queued">
+                另有 {{ folderDetailDialog.totalFiles - folderDetailDialog.tasks.length }} 个文件排队，轮到时才出现在列表里
+              </span>
+            </span>
             <el-input
                 v-model="folderDetailDialog.searchText"
                 placeholder="搜索文件名"
@@ -487,24 +495,19 @@
         </el-button>
       </template>
     </el-dialog>
-    <!-- 打开文件夹：直接用本地文件页面 -->
-    <el-dialog
+    <!-- 打开文件夹：和选择下载目录同一个简易浏览器，只看不选 -->
+    <FilePickerModal
         v-model="localFolderDialog.visible"
+        mode="browse"
         title="本地文件"
-        :width="isMobile ? '100%' : 'min(1000px, 90%)'"
-        top="4vh"
-        destroy-on-close
-        class="local-folder-dialog"
-    >
-      <div class="local-folder-dialog__body">
-        <LocalFilesView :initial-dir="localFolderDialog.dir" />
-      </div>
-    </el-dialog>
+        :initial-path="localFolderDialog.dir"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import {ref, reactive, computed, onMounted, onUnmounted, nextTick, h, defineAsyncComponent} from 'vue'
+import {ref, reactive, computed, onMounted, onUnmounted, nextTick, h} from 'vue'
+import { FilePickerModal } from '@/components/FilePicker'
 import {ElMessage, ElMessageBox} from 'element-plus'
 import {
   getAllDownloadsMixed,
@@ -554,7 +557,6 @@ import {
   Right,
 } from '@element-plus/icons-vue'
 import {useRouter, useRoute} from 'vue-router'
-const LocalFilesView = defineAsyncComponent(() => import('./LocalFilesView.vue'))
 import {useIsMobile} from '@/utils/responsive'
 import {createAdaptivePoller} from '@/utils/backendHealth'
 // 🔥 WebSocket 相关导入
@@ -1175,8 +1177,7 @@ async function handleBatchResume() {
   }
 }
 
-// 打开文件夹：弹出本地文件页面（同一个组件，同样的操作），定位到下载保存的位置。
-// 单文件任务打开它所在的文件夹
+// 打开文件夹：弹出简易文件浏览器，定位到下载保存的位置。单文件任务打开它所在的文件夹
 const localFolderDialog = reactive({ visible: false, dir: '' })
 function openLocalFile(path: string) {
   if (!path) {
@@ -2051,10 +2052,6 @@ onUnmounted(() => {
     box-shadow: 0 2px 12px rgba(64, 158, 255, 0.2);
   }
 
-  &.is-folder {
-    border-left: 4px solid #67c23a;
-  }
-
   &.task-highlighted {
     border-color: #e6a23c;
     box-shadow: 0 2px 16px rgba(230, 162, 60, 0.35);
@@ -2078,16 +2075,32 @@ onUnmounted(() => {
   margin-left: 8px;
 }
 
-.task-header {
+// 操作按钮在卡片最底下、靠右：头部拆开（display: contents），按钮用 order 排到统计后面；
+// 横排可换行，统计和按钮放得下就同一行，放不下按钮自动换到下一行靠右
+.task-card :deep(.el-card__body) {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 15px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.task-progress,
+.decrypt-progress {
+  width: 100%;
+}
+
+.task-header {
+  display: contents;
 }
 
 .task-info {
-  flex: 1;
+  width: 100%;
   min-width: 0;
+  margin-bottom: 15px;
+}
+
+.task-status {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .task-title {
@@ -2144,10 +2157,17 @@ onUnmounted(() => {
 }
 
 .task-actions {
+  order: 10;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
-  flex-shrink: 0;
-  margin-left: 20px;
+  margin-left: auto;
+  padding-left: 20px;
+
+  .el-button + .el-button {
+    margin-left: 0; // 间距由 gap 管
+  }
 }
 
 .task-progress {
@@ -2319,34 +2339,15 @@ onUnmounted(() => {
     gap: 10px;
   }
 
-  // 操作按钮挪到卡片最底下、靠右：头部拆开（display: contents），按钮用 order 排到进度和统计后面
-  .task-card :deep(.el-card__body) {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .task-header {
-    display: contents;
-  }
-
   .task-info {
     margin-bottom: 12px;
   }
 
+  // 手机上统计和按钮不挤一行：按钮单独一行靠右
   .task-actions {
-    order: 10;
-    margin: 12px 0 0;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-
-    .el-button + .el-button {
-      margin-left: 0; // 间距由 gap 管
-    }
-  }
-
-  // 头部竖排时 align-items: flex-start 会让信息区按内容撑宽、超出卡片：占满一行，内容自己省略
-  .task-info {
     width: 100%;
+    margin-top: 12px;
+    padding-left: 0;
   }
 
   // 文件名太长时自己省略，状态标签始终完整显示
@@ -2407,11 +2408,9 @@ onUnmounted(() => {
   @include mt.mobile-toolbar;
   @include mt.mobile-status-filter;
 }
-.local-folder-dialog__body {
-  height: min(640px, 70vh);
-}
-
-.is-mobile .local-folder-dialog__body {
-  height: calc(90vh - 90px); // 手机上是底部弹出的面板（最高 90%），减去标题栏和内边距
+.subtasks-queued {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

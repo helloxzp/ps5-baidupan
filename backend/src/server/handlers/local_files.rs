@@ -205,6 +205,50 @@ fn in_user_area(path: &std::path::Path, strict: bool) -> bool {
     if strict { parts.len() > root_len } else { parts.len() >= root_len }
 }
 
+#[derive(Serialize)]
+pub struct Volume {
+    path: String,
+    free_bytes: u64,
+    total_bytes: u64,
+}
+
+/// 系统目录的磁盘列表：`/data` 加上已挂载的外接盘 `/mnt/usbN`、`/mnt/extN`，带剩余 / 总容量。
+/// 判断挂载：挂载点和 `/mnt` 不在同一设备上（没插盘时目录可能还在，但还是 /mnt 那个设备）。
+pub async fn volumes() -> Json<ApiResponse<Vec<Volume>>> {
+    Json(ApiResponse::success(tokio::task::spawn_blocking(list_volumes).await.unwrap_or_default()))
+}
+
+fn list_volumes() -> Vec<Volume> {
+    use std::os::unix::fs::MetadataExt;
+    let mnt_dev = std::fs::metadata("/mnt").map(|m| m.dev()).ok();
+    let mut mounts: Vec<std::path::PathBuf> = std::fs::read_dir("/mnt")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| in_user_area(p, false) && std::fs::metadata(p).is_ok_and(|m| Some(m.dev()) != mnt_dev))
+        .collect();
+    mounts.sort();
+    std::iter::once(std::path::PathBuf::from("/data"))
+        .chain(mounts)
+        .filter_map(|p| {
+            let (free_bytes, total_bytes) = statvfs(&p)?;
+            Some(Volume { path: p.display().to_string(), free_bytes, total_bytes })
+        })
+        .collect()
+}
+
+fn statvfs(dir: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    let unit = s.f_frsize as u64;
+    Some((s.f_bavail as u64 * unit, s.f_blocks as u64 * unit))
+}
+
 /// 单级文件名：非空、不含路径分隔符、不是 . / ..
 pub(crate) fn plain_name(name: &str) -> bool {
     let mut parts = std::path::Path::new(name).components();

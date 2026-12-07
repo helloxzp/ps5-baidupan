@@ -941,7 +941,7 @@ onUnmounted(() => {
 
 .task-container {
   flex: 1;
-  padding: 20px;
+  padding: 12px 20px 20px; // 表头离工具栏近一些
   overflow: auto;
 }
 

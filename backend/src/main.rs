@@ -540,6 +540,7 @@ async fn run() -> anyhow::Result<()> {
         .route("/fs/roots", get(handlers::get_roots))
         // 本地文件API
         .route("/local-files", get(handlers::local_files::list_local_files))
+        .route("/local-files/volumes", get(handlers::local_files::volumes))
         .route("/local-files/download", get(handlers::local_files::download_local_file))
         .route("/local-files/upload", axum::routing::put(handlers::local_files::upload_local_file))
         .route("/local-files/rename", post(handlers::local_files::rename_local_file))

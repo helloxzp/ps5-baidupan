@@ -4,6 +4,7 @@
       trigger="click"
       placement="bottom-end"
       :hide-on-click="true"
+      ref="menuRef"
       class="account-switcher"
       @command="onCommand"
   >
@@ -21,37 +22,55 @@
 
     <template #dropdown>
       <el-dropdown-menu class="account-switcher__menu">
-        <div class="account-switcher__header">
-          <el-icon><UserFilled /></el-icon>
-          <span>切换账号</span>
-          <el-tag size="small" type="info" effect="plain">
-            {{ authStore.accounts.length }} 个账号
-          </el-tag>
-        </div>
-
-        <el-dropdown-item
-            v-for="acc in authStore.accounts"
-            :key="acc.uid"
-            :command="`switch:${acc.uid}`"
-            :disabled="acc.uid === authStore.activeUid || switching"
-            class="account-switcher__item"
-        >
+        <!-- 顶部只显示当前账号 -->
+        <div v-if="authStore.activeAccount" class="account-switcher__current">
           <VipAvatar
-              :src="acc.avatar_url"
+              :src="authStore.activeAccount.avatar_url"
               :size="24"
-              :vip-type="acc.vip_type"
-              :vip-level="acc.vip_level"
+              :vip-type="authStore.activeAccount.vip_type"
+              :vip-level="authStore.activeAccount.vip_level"
               class="account-switcher__item-avatar"
           />
-          <span class="account-switcher__item-name">
-            {{ acc.nickname || acc.username }}
-          </span>
-          <el-tag v-if="acc.uid === authStore.activeUid" size="small" type="primary" effect="plain">
-            当前
-          </el-tag>
-        </el-dropdown-item>
+          <span class="account-switcher__item-name">{{ activeName }}</span>
+          <el-tag size="small" type="primary" effect="plain">当前</el-tag>
+        </div>
 
-        <el-dropdown-item divided command="add">
+        <!-- 切换账号：子菜单列出其他账号；只有一个账号时不显示 -->
+        <el-dropdown
+            v-if="otherAccounts.length > 0"
+            trigger="hover"
+            placement="left-start"
+            class="account-switcher__switch"
+            @command="onSwitchCommand"
+        >
+          <div class="account-switcher__switch-trigger el-dropdown-menu__item el-dropdown-menu__item--divided">
+            <el-icon><Switch /></el-icon>
+            <span>切换账号</span>
+            <el-icon class="account-switcher__switch-arrow"><ArrowRight /></el-icon>
+          </div>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item
+                  v-for="acc in otherAccounts"
+                  :key="acc.uid"
+                  :command="`switch:${acc.uid}`"
+                  :disabled="switching"
+                  class="account-switcher__item"
+              >
+                <VipAvatar
+                    :src="acc.avatar_url"
+                    :size="24"
+                    :vip-type="acc.vip_type"
+                    :vip-level="acc.vip_level"
+                    class="account-switcher__item-avatar"
+                />
+                <span class="account-switcher__item-name">{{ acc.nickname || acc.username }}</span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+
+        <el-dropdown-item :divided="otherAccounts.length === 0" command="add">
           <el-icon><Plus /></el-icon>
           添加账号
         </el-dropdown-item>
@@ -95,7 +114,8 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   ArrowDown,
-  UserFilled,
+  ArrowRight,
+  Switch,
   Plus,
   Setting,
   User,
@@ -140,6 +160,14 @@ const activeName = computed(() => {
 const activeAvatar = computed(() => {
   return authStore.activeAccount?.avatar_url || authStore.avatar || ''
 })
+
+const menuRef = ref<{ handleClose: () => void }>()
+const otherAccounts = computed(() => authStore.accounts.filter(a => a.uid !== authStore.activeUid))
+// 子菜单是另一个下拉，选中后要把外层菜单也关掉
+function onSwitchCommand(cmd: string | number) {
+  menuRef.value?.handleClose()
+  onCommand(cmd)
+}
 
 async function onCommand(cmd: string | number) {
   const c = String(cmd)
@@ -222,13 +250,27 @@ async function onCommand(cmd: string | number) {
   min-width: 240px;
 }
 
-.account-switcher__header {
+.account-switcher__current {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px 4px 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  gap: 8px;
+  padding: 8px 16px;
+  font-size: 14px;
+  color: var(--el-text-color-regular);
+}
+
+.account-switcher__switch {
+  display: block;
+}
+
+.account-switcher__switch-trigger {
+  display: flex;
+  align-items: center;
+}
+
+.account-switcher__switch-arrow {
+  margin-left: auto;
+  margin-right: 0 !important;
 }
 
 .account-switcher__item {
@@ -239,6 +281,7 @@ async function onCommand(cmd: string | number) {
 
 .account-switcher__item-avatar {
   flex: 0 0 auto;
+  margin-right: 2px; /* 头像下的 SVIP 角标比头像略宽，名字再让一点 */
 }
 
 .account-switcher__item-name {

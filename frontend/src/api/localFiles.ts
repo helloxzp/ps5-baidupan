@@ -36,6 +36,18 @@ export interface DeleteLocalFilesData {
     failed_paths: string[]
 }
 
+export interface Volume {
+    path: string
+    free_bytes: number
+    total_bytes: number
+}
+
+/** 系统目录的磁盘：/data 和已挂载的外接盘 /mnt/usbN、/mnt/extN */
+export async function listVolumes(): Promise<Volume[]> {
+    const response = await apiClient.get<ApiResponse<Volume[]>>('/local-files/volumes')
+    return response.data.data || []
+}
+
 export async function listLocalFiles(
     path: string = '',
     page: number = 0,

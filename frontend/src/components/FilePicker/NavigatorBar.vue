@@ -6,27 +6,27 @@
           :icon="ArrowLeft"
           :disabled="!canGoBack"
           :circle="!isMobile"
-          size="small"
+          :size="isMobile ? 'small' : 'default'"
           @click="emit('back')"
       />
       <el-button
           :icon="ArrowRight"
           :disabled="!canGoForward"
           :circle="!isMobile"
-          size="small"
+          :size="isMobile ? 'small' : 'default'"
           @click="emit('forward')"
       />
       <el-button
           :icon="Top"
           :disabled="!canGoUp"
           :circle="!isMobile"
-          size="small"
+          :size="isMobile ? 'small' : 'default'"
           @click="emit('up')"
       />
       <el-button
           :icon="Refresh"
           :circle="!isMobile"
-          size="small"
+          :size="isMobile ? 'small' : 'default'"
           @click="emit('refresh')"
       />
     </div>
@@ -128,7 +128,7 @@ const props = defineProps<{
   canGoBack: boolean
   canGoForward: boolean
   canGoUp: boolean
-  mode?: 'upload' | 'download' | 'select-directory'
+  mode?: 'upload' | 'download' | 'select-directory' | 'browse'
 }>()
 
 const emit = defineEmits<{

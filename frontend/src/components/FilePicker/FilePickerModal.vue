@@ -135,6 +135,14 @@
           </div>
         </template>
 
+        <!-- 只浏览（下载管理的「打开文件夹」） -->
+        <template v-else-if="mode === 'browse'">
+          <div class="download-info" />
+          <div class="actions">
+            <el-button @click="handleClose">关闭</el-button>
+          </div>
+        </template>
+
         <!-- 纯目录选择模式 -->
         <template v-else-if="mode === 'select-directory'">
           <div class="download-info">
@@ -215,7 +223,7 @@ const props = withDefaults(defineProps<{
   selectType?: 'file' | 'directory' | 'both'
   title?: string
   confirmText?: string
-  mode?: 'upload' | 'download' | 'select-directory'
+  mode?: 'upload' | 'download' | 'select-directory' | 'browse'  // browse：只浏览，不选择
   initialPath?: string
   defaultDownloadDir?: string
   multiple?: boolean  // 是否支持多选（上传模式默认 true）
