@@ -1,13 +1,13 @@
 import { ref, watch, onBeforeUnmount } from 'vue'
 
 /**
- * 页面首次加载的转圈：进页面（含浏览器刷新）立刻转圈，至少转 minMs，且要等数据读完；
+ * 页面首次加载的转圈：进页面（含浏览器刷新）立刻转圈，至少转 minMs（默认 300ms），且要等数据读完；
  * 转完之前 ready=false，配合容器上的 is-initial-loading 类把表头 / 列表 / 空状态藏起来，
  * 转完一次性显示，不会先看到空表头再跳。之后的加载：loading 为 true 时显示遮罩
  * （delayMs > 0 时延迟出现，读得快就不闪）。
  */
 export function useInitialLoading(loading: () => boolean, opts: { minMs?: number; delayMs?: number } = {}) {
-  const minMs = opts.minMs ?? 600
+  const minMs = opts.minMs ?? 300
   const delayMs = opts.delayMs ?? 0
   const ready = ref(false)
   const showLoading = ref(true)

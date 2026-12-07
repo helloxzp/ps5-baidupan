@@ -460,7 +460,7 @@ const { isRefreshing, refresh } = useCloudDlWebSocket({
   onProgressUpdate: handleProgressUpdate,
   onTaskListRefreshed: handleTaskListRefreshed,
 })
-// 进页面先转圈（至少 600ms），转完表头和列表一起出来；之后刷新照常显示遮罩
+// 进页面先转圈（至少 300ms），转完表头和列表一起出来；之后刷新照常显示遮罩
 const { ready: initialReady, showLoading } = useInitialLoading(() => loading.value || isRefreshing.value)
 
 // 事件处理函数

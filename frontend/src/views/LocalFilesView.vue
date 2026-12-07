@@ -292,7 +292,7 @@ const loading = ref(true) // 进页面就在加载，避免首帧闪「当前目
 const loadingMore = ref(false)
 const fileList = ref<FileEntry[]>([])
 const currentPath = ref('')
-// 首次加载（含浏览器刷新）转圈至少 600ms，转完表格再出来；之后加载遮罩延迟 300ms 才出现，
+// 首次加载（含浏览器刷新）转圈至少 300ms，转完表格再出来；之后加载遮罩延迟 300ms 才出现，
 // 本地目录几十毫秒就读完，遮罩一闪而过反而像闪屏
 const { ready: firstLoaded, showLoading } = useInitialLoading(() => loading.value, { delayMs: 300 })
 const pendingStyle = computed(() => (currentPath.value ? undefined : { visibility: 'hidden' as const }))

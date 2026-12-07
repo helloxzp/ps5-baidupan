@@ -40,7 +40,9 @@ export function isTabletUA(): boolean {
  * @param query 媒体查询字符串
  */
 export function useMediaQuery(query: string) {
-  const matches = ref(false)
+  // 创建时就同步取一次：原来固定 false、等 onMounted 才更新，手机上第一帧先按电脑布局渲染，
+  // 下一帧才切成手机布局，带过渡的元素（如状态筛选按钮）会看到宽度收缩的抖动
+  const matches = ref(typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(query).matches)
   let mediaQuery: MediaQueryList | null = null
 
   function updateMatches() {

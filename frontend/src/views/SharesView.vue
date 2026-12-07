@@ -381,7 +381,7 @@ const uiPrefs = useUiPrefsStore()
 
 // 状态
 const loading = ref(false)
-// 进页面先转圈（至少 600ms），转完表头和列表一起出来
+// 进页面先转圈（至少 300ms），转完表头和列表一起出来
 const { ready: initialReady, showLoading } = useInitialLoading(() => loading.value)
 const shareList = ref<ShareRecord[]>([])
 // 下载 / 保存次数：百度接口返回了才显示对应列（不返回时不臆造为 0）

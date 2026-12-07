@@ -681,7 +681,7 @@ const hasEncryptionKey = ref(false)
 
 // 状态
 const loading = ref(false)
-// 进页面先转圈（至少 600ms），转完表头和列表一起出来
+// 进页面先转圈（至少 300ms），转完表头和列表一起出来
 const { ready: initialReady, showLoading } = useInitialLoading(() => loading.value)
 const loadingMore = ref(false)
 const fileList = ref<FileItem[]>([])

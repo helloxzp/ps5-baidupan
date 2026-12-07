@@ -193,3 +193,9 @@ $header-control: 28px;
   opacity: 1 !important;
   transform: none !important;
 }
+
+// 页面内的加载遮罩层级压低：Element Plus 默认 z-index 2000，比手机侧边抽屉、弹窗还高，
+// 加载中打开侧边栏会被遮罩盖住（菜单变灰、转圈压在菜单上）。全屏遮罩不受影响
+.el-loading-mask:not(.is-fullscreen) {
+  z-index: 10;
+}

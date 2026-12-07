@@ -128,7 +128,7 @@
     </div>
 
     <!-- 下载任务列表 -->
-    <div class="loading-host" v-loading="manualRefreshing">
+    <div class="loading-host" v-loading="!initialReady || manualRefreshing" :class="{ 'is-initial-loading': !initialReady }">
       <div class="task-container">
       <el-empty
           v-if="firstLoadDone && !loading && displayedItems.length === 0"
@@ -509,6 +509,7 @@
 
 <script setup lang="ts">
 import {ref, reactive, computed, onMounted, onUnmounted, nextTick, h} from 'vue'
+import { useInitialLoading } from '@/composables/useInitialLoading'
 import { FilePickerModal } from '@/components/FilePicker'
 import {ElMessage, ElMessageBox} from 'element-plus'
 import {
@@ -645,6 +646,8 @@ const highlightIds = ref<Set<string>>(new Set())
 const loading = ref(false)
 // 第一次拿到任务列表前不显示空状态：否则进页面会先闪一下「暂无任务」和蓝色按钮，再出现任务
 const firstLoadDone = ref(false)
+// 进页面先转圈（至少 300ms），转完任务卡片和空状态一起出来；之后只有手动刷新才显示遮罩（后台轮询不显示）
+const { ready: initialReady } = useInitialLoading(() => loading.value)
 const downloadItems = ref<DownloadItemFromBackend[]>([])
 const deletingIds = ref<Set<string>>(new Set()) // 正在删除的任务ID集合
 
