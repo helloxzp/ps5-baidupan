@@ -46,8 +46,6 @@ export interface ServerConfig {
   host: string
   port: number
   cors_origins: string[]
-  /** PS5：监听端口自检间隔（秒），0 = 关闭 */
-  listener_check_secs?: number
   /** PS5：待机休眠模式。never 永不休眠 / auto 有任务时不休眠 / off 关闭 */
   standby_mode?: 'never' | 'auto' | 'off'
 }

@@ -977,22 +977,6 @@
                   <div class="system-actions">
                     <div class="system-action">
                       <div>
-                        <div class="system-action-title">端口自检间隔（秒）</div>
-                        <div class="system-action-desc">
-                          仅 PS5 版：每隔几秒检查一次网页服务，连续两次无响应（待机唤醒、Wi-Fi 重连后）自动重新绑定端口；0 为关闭，保存设置后立即生效
-                        </div>
-                      </div>
-                      <el-input-number
-                          v-model="formData.server.listener_check_secs"
-                          :min="0"
-                          :max="300"
-                          :step="1"
-                          controls-position="right"
-                          style="width: 120px; flex-shrink: 0"
-                      />
-                    </div>
-                    <div class="system-action">
-                      <div>
                         <div class="system-action-title">待机休眠模式</div>
                         <div class="system-action-desc">
                           仅 PS5 版：按电源键待机后主机是否先不休眠。永不：程序一直运行，网页随时能打开；自动：有下载、上传或解压时不休眠，做完再休眠；关闭：照常休眠。需要在 PS5「设置 → 省电 → 待机模式中可用的功能」里打开「保持网络连接」；只支持内置存储，USB 设备在待机时会断开

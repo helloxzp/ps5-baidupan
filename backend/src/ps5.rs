@@ -382,12 +382,12 @@ fn keep_awake_while_transferring() {
     });
 }
 
-// The listening socket can die under a running payload: after rest mode, and also
-// after a Wi-Fi drop without any sleep, every accept() fails with os error 163 and
-// axum::serve retries it forever. Fresh sockets work, so the server asks itself for
-// /health every `server.listener_check_secs` (default 5, 0 = off) and binds a new
-// listener when it gets no answer
-// (ps5upload's web UI rebinds too, on a clock gap only, which misses the Wi-Fi case).
+// The listening socket can die under a running payload: after rest mode or a Wi-Fi drop every
+// accept() fails (os error 163) while a fresh socket works. Same idea as ps5upload's web UI,
+// three triggers for binding a new listener:
+// - every 5 s, a clock gap (the console slept) or a change in the console's IPv4 addresses
+//   (Wi-Fi reconnect, DHCP, another network): rebind at once, before anything fails;
+// - accept() failing for 5 s in a row (WatchedListener): covers what the first two miss.
 pub async fn serve_rebinding(
     mut listener: tokio::net::TcpListener,
     addr: String,
@@ -395,16 +395,21 @@ pub async fn serve_rebinding(
     app: axum::Router,
     config: std::sync::Arc<tokio::sync::RwLock<baidu_netdisk_rust::config::AppConfig>>,
 ) -> std::io::Result<()> {
+    use axum::serve::ListenerExt;
     loop {
+        let broken = std::sync::Arc::new(tokio::sync::Notify::new());
+        // tap_io: axum gives ConnectInfo<SocketAddr> for any TapIo-wrapped listener
+        let watched = WatchedListener { inner: listener, broken: broken.clone(), err_since: None }.tap_io(|_| {});
         let serve = std::future::IntoFuture::into_future(axum::serve(
-            listener,
+            watched,
             app.clone().into_make_service_with_connect_info::<std::net::SocketAddr>(),
         ));
-        tokio::select! {
+        let reason = tokio::select! {
             result = serve => return result,
-            _ = listener_dead(&addr, &config) => {}
-        }
-        tracing::warn!("监听 socket 失效（待机唤醒或网络重连），重新绑定: {}", addr);
+            r = listener_stale(&config) => r,
+            _ = broken.notified() => "监听端口持续报错 5 秒",
+        };
+        tracing::warn!("{}，重新绑定监听端口: {}", reason, addr);
         listener = loop {
             match tokio::net::TcpListener::bind(&addr).await {
                 Ok(l) => break l,
@@ -418,54 +423,128 @@ pub async fn serve_rebinding(
     }
 }
 
-/// Returns after two health checks in a row get no HTTP answer from our own server.
-/// The interval is read from the config each round, so a change in the settings
-/// page takes effect without a restart.
-async fn listener_dead(
-    addr: &str,
-    config: &tokio::sync::RwLock<baidu_netdisk_rust::config::AppConfig>,
-) {
-    use std::time::Duration;
-    let mut target: std::net::SocketAddr = match addr.parse() {
-        Ok(a) => a,
-        // An address we cannot parse (a host name): no check, never rebind.
-        Err(_) => return std::future::pending().await,
-    };
-    if target.ip().is_unspecified() {
-        target.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+/// The TCP listener, plus: accept() failing for BROKEN in a row wakes `broken` (the rebind).
+/// Out of descriptors or buffers only backs off: the listener is fine, a rebind would not help.
+struct WatchedListener {
+    inner: tokio::net::TcpListener,
+    broken: std::sync::Arc<tokio::sync::Notify>,
+    err_since: Option<std::time::Instant>,
+}
+
+const BROKEN: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl axum::serve::Listener for WatchedListener {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        use std::io::ErrorKind::*;
+        loop {
+            let e = match self.inner.accept().await {
+                Ok(conn) => {
+                    self.err_since = None;
+                    return conn;
+                }
+                Err(e) => e,
+            };
+            // One client gave up mid-handshake: nothing wrong with the listener
+            if matches!(e.kind(), ConnectionRefused | ConnectionAborted | ConnectionReset) {
+                continue;
+            }
+            let busy = matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM));
+            if !busy {
+                let since = *self.err_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= BROKEN {
+                    tracing::warn!("accept 持续失败: {}", e);
+                    self.broken.notify_one();
+                    // serve_rebinding drops this listener now; never hand out another connection
+                    return std::future::pending().await;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
-    let mut failures = 0;
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.inner.local_addr()
+    }
+}
+
+const WATCH: std::time::Duration = std::time::Duration::from_secs(5);
+/// A gap this much longer than WATCH between two checks means the console slept.
+const RESUME_GAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// True after a sleep: the monotonic clock jumped (the task was frozen), or the wall clock ran
+/// far ahead of the monotonic one (a monotonic clock that stops in rest mode). A clock set by
+/// hand looks the same: one harmless rebind.
+fn resumed(mono: std::time::Duration, real: std::time::Duration) -> bool {
+    mono > WATCH + RESUME_GAP || real > mono + RESUME_GAP
+}
+
+/// Returns why the listener should be rebound. Also passes the standby-mode setting on to
+/// the keep-awake thread each round (at most 5 s late).
+async fn listener_stale(config: &tokio::sync::RwLock<baidu_netdisk_rust::config::AppConfig>) -> &'static str {
+    use baidu_netdisk_rust::config::StandbyMode;
+    let mut mono_prev = std::time::Instant::now();
+    let mut real_prev = std::time::SystemTime::now();
+    let mut addrs_prev = own_ipv4_addrs();
     loop {
-        let (secs, keep) = {
-            let c = config.read().await;
-            (c.server.listener_check_secs, c.server.standby_mode)
-        };
-        // 顺带把「待机休眠模式」设置同步给待机保持线程（最多晚 5 秒生效）
-        use baidu_netdisk_rust::config::StandbyMode;
+        tokio::time::sleep(WATCH).await;
+        let keep = config.read().await.server.standby_mode;
         let mode = match keep { StandbyMode::Off => 0, StandbyMode::Auto => 1, StandbyMode::Never => 2 };
         baidu_netdisk_rust::downloader::scheduler::STANDBY_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
-        if secs == 0 {
-            failures = 0;
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            continue;
+
+        let (mono, real) = (std::time::Instant::now(), std::time::SystemTime::now());
+        let gap = resumed(mono - mono_prev, real.duration_since(real_prev).unwrap_or_default());
+        (mono_prev, real_prev) = (mono, real);
+        if gap {
+            return "待机唤醒（时钟跳变）";
         }
-        tokio::time::sleep(Duration::from_secs(secs)).await;
-        let ok = tokio::time::timeout(Duration::from_secs(3), health_answers(target))
-            .await
-            .unwrap_or(false);
-        failures = if ok { 0 } else { failures + 1 };
-        if failures >= 2 {
-            return;
+        // None = getifaddrs failed this round: keep the last list, never rebind on it.
+        if let Some(addrs) = own_ipv4_addrs() {
+            if addrs_prev.as_ref().is_some_and(|p| *p != addrs) {
+                return "主机 IP 地址变化（网络重连）";
+            }
+            addrs_prev = Some(addrs);
         }
     }
 }
 
-async fn health_answers(target: std::net::SocketAddr) -> bool {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let Ok(mut s) = tokio::net::TcpStream::connect(target).await else {
-        return false;
-    };
-    let req = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    let mut buf = [0u8; 12];
-    s.write_all(req).await.is_ok() && matches!(s.read(&mut buf).await, Ok(n) if n > 0)
+/// The console's IPv4 addresses (loopback left out), sorted.
+fn own_ipv4_addrs() -> Option<Vec<std::net::Ipv4Addr>> {
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut p = head;
+    while !p.is_null() {
+        let ifa = unsafe { &*p };
+        if !ifa.ifa_addr.is_null() && unsafe { (*ifa.ifa_addr).sa_family } as i32 == libc::AF_INET {
+            let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+            let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+            if !ip.is_loopback() {
+                out.push(ip);
+            }
+        }
+        p = ifa.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(head) };
+    out.sort();
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resumed;
+    use std::time::Duration;
+    const S: fn(u64) -> Duration = Duration::from_millis;
+    #[test]
+    fn clock_gap_means_resume() {
+        assert!(!resumed(S(5000), S(5000)));
+        assert!(!resumed(S(5300), S(5200))); // jitter
+        assert!(resumed(S(30000), S(30000))); // the task was frozen
+        assert!(resumed(S(5000), S(3_600_000))); // monotonic stopped in rest mode
+        assert!(!resumed(S(5000), S(0))); // wall clock set back: no underflow
+    }
 }

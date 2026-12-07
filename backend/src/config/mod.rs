@@ -661,9 +661,6 @@ pub struct ServerConfig {
     pub port: u16,
     /// CORS允许的源
     pub cors_origins: Vec<String>,
-    /// PS5：每隔多少秒自检一次监听端口，无响应就重新绑定（0 = 关闭）
-    #[serde(default = "default_listener_check_secs")]
-    pub listener_check_secs: u64,
     /// PS5：待机休眠模式。never = 永不休眠（程序一直运行），auto = 有任务时不休眠，off = 关闭
     #[serde(default)]
     pub standby_mode: StandbyMode,
@@ -680,10 +677,6 @@ pub enum StandbyMode {
     Auto,
     /// 关闭：照常休眠
     Off,
-}
-
-fn default_listener_check_secs() -> u64 {
-    5
 }
 
 /// 下载配置
@@ -1368,7 +1361,6 @@ impl Default for AppConfig {
                 host,
                 port: 18888,
                 cors_origins: vec!["*".to_string()],
-                listener_check_secs: default_listener_check_secs(),
                 standby_mode: StandbyMode::Auto,
             },
             download: DownloadConfig {
