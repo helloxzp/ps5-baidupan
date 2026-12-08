@@ -167,6 +167,51 @@ async fn publish_skipped_event(
     }
 }
 
+/// 已完成的普通文件夹下载：立刻写进历史库、删掉持久化文件、移出内存
+///
+/// 列表从历史库读已完成的文件夹，不用一直留在内存里等用户手动清除或每日归档。
+/// 分享同步的文件夹（`backup_config_id` 有值）由分享同步按 TTL 回收，这里不动。
+/// 写历史库失败就保持原样，交给每日归档。
+async fn retire_completed_folder(
+    folders: &Arc<RwLock<HashMap<String, FolderDownload>>>,
+    wal_dir: &Arc<RwLock<Option<PathBuf>>>,
+    persistence_manager: &Arc<RwLock<Option<Arc<tokio::sync::Mutex<PersistenceManager>>>>>,
+    persist_throttle: &Arc<RwLock<PersistThrottle>>,
+    folder_id: &str,
+) {
+    let persisted = match folders.read().await.get(folder_id) {
+        Some(f) if f.status == FolderStatus::Completed && f.backup_config_id.is_none() => {
+            FolderPersisted::from_folder(f)
+        }
+        _ => return,
+    };
+    let Some(pm) = persistence_manager.read().await.clone() else {
+        return;
+    };
+    let saved = match pm.lock().await.history_db() {
+        Some(db) => db.add_folder_to_history(&persisted),
+        None => return,
+    };
+    if let Err(e) = saved {
+        warn!("已完成文件夹写入历史库失败，留给每日归档: {}: {}", folder_id, e);
+        return;
+    }
+    if let Some(ref wal) = *wal_dir.read().await {
+        if let Err(e) = delete_folder_persistence(wal, folder_id) {
+            warn!("删除已归档文件夹的持久化文件失败: {}: {}", folder_id, e);
+        }
+    }
+    {
+        let mut folders = folders.write().await;
+        if folders.get(folder_id).is_some_and(|f| f.status == FolderStatus::Completed) {
+            folders.remove(folder_id);
+        }
+    }
+    let mut state = persist_throttle.write().await;
+    state.last_at.remove(folder_id);
+    state.dirty.remove(folder_id);
+}
+
 /// 🔥 解析文件夹生效的下载冲突策略（自由函数版）
 ///
 /// 优先级：文件夹自身策略（创建时确定并已持久化） > 全局默认策略 > `Overwrite`。
@@ -1566,6 +1611,7 @@ impl FolderDownloadManager {
         let cancellation_tokens = self.cancellation_tokens.clone();
         let persist_throttle = self.persist_throttle.clone();
         let app_config = self.app_config.clone();
+        let persistence_manager = self.persistence_manager.clone();
 
         tokio::spawn(async move {
             while let Some((group_id, task_id, fs_id, file_size, is_success)) = rx.recv().await {
@@ -1976,6 +2022,15 @@ impl FolderDownloadManager {
                                 None,
                             );
                         }
+                        drop(ws);
+                        retire_completed_folder(
+                            &folders,
+                            &wal_dir,
+                            &persistence_manager,
+                            &persist_throttle,
+                            &group_id,
+                        )
+                        .await;
                         continue;
                     }
 
@@ -3268,10 +3323,24 @@ impl FolderDownloadManager {
         result
     }
 
-    /// 获取指定文件夹下载
+    /// 获取指定文件夹下载：先查内存，没有再查历史库（已完成的文件夹完成后就移出内存了）
     pub async fn get_folder(&self, folder_id: &str) -> Option<FolderDownload> {
-        let folders = self.folders.read().await;
-        folders.get(folder_id).cloned()
+        if let Some(f) = self.folders.read().await.get(folder_id) {
+            return Some(f.clone());
+        }
+        self.get_history_folder(folder_id).await
+    }
+
+    async fn get_history_folder(&self, folder_id: &str) -> Option<FolderDownload> {
+        let pm = self.persistence_manager.read().await.clone()?;
+        let pm = pm.lock().await;
+        match pm.history_db()?.get_folder_history(folder_id) {
+            Ok(f) => f.map(|f| f.to_folder()),
+            Err(e) => {
+                warn!("查询文件夹历史失败: {}: {}", folder_id, e);
+                None
+            }
+        }
     }
 
     /// 清除内存中已完成的文件夹
@@ -4163,6 +4232,31 @@ impl FolderDownloadManager {
                 (None, None, String::new())
             }
         };
+
+        // 只在历史库里的（已完成的文件夹完成后就移出内存）：没有子任务要停，
+        // 要删文件就按历史库里的已完成子任务删；记录由调用方随后 delete_folder 删
+        if folder_owner_uid_for_routing.is_none() {
+            let Some(folder) = self.get_history_folder(folder_id).await else {
+                return Err(anyhow!("文件夹不存在"));
+            };
+            if delete_files {
+                let root_removable = folder_root_is_own(&folder.local_root, &folder.remote_root);
+                self.delete_folder_download_outputs(
+                    folder_id,
+                    &folder.local_root,
+                    Vec::new(),
+                    Vec::new(),
+                    root_removable,
+                )
+                .await;
+            }
+            self.publish_event(FolderEvent::Deleted {
+                folder_id: folder_id.to_string(),
+                owner_uid: Some(folder.owner_uid.raw()),
+            })
+            .await;
+            return Ok(());
+        }
 
         // 🔥 按 folder.owner_uid 路由 download_manager
         let download_manager = match folder_owner_uid_for_routing {
@@ -5181,6 +5275,14 @@ impl FolderDownloadManager {
 
                 owner_uid: owner_uid_raw_opt,
             })
+            .await;
+            retire_completed_folder(
+                &self.folders,
+                &self.wal_dir,
+                &self.persistence_manager,
+                &self.persist_throttle,
+                folder_id,
+            )
             .await;
         } else if new_status == "failed" {
             let error_msg = {
@@ -6527,6 +6629,58 @@ mod tests {
         std::fs::create_dir_all(own.join("sub")).unwrap();
         remove_emptied_dirs(&own, &[own.join("sub/x.bin")], true);
         assert!(!own.exists(), "本次下载创建的根目录清空后应删除");
+    }
+
+    /// 已完成的文件夹写进历史库后移出内存，按 id 仍能查到；删除（含删文件）也走得通
+    #[tokio::test]
+    async fn test_completed_folder_retired_to_history() {
+        let (fm, tmp) = fm_with_download_manager().await;
+        let pm_config = crate::config::PersistenceConfig {
+            db_path: tmp.path().join("history.db").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let pm = Arc::new(tokio::sync::Mutex::new(PersistenceManager::new(
+            pm_config,
+            tmp.path(),
+        )));
+        fm.set_persistence_manager(pm.clone()).await;
+
+        let root = tmp.path().join("done");
+        let mut folder = FolderDownload::new("/done".into(), root.clone());
+        folder.mark_completed();
+        let id = folder.id.clone();
+        fm.folders.write().await.insert(id.clone(), folder);
+
+        retire_completed_folder(&fm.folders, &fm.wal_dir, &fm.persistence_manager, &fm.persist_throttle, &id)
+            .await;
+        assert!(fm.folders.read().await.get(&id).is_none(), "应移出内存");
+        let got = fm.get_folder(&id).await.expect("应能从历史库查到");
+        assert_eq!(got.status, FolderStatus::Completed);
+        assert!(fm.get_all_folders_with_history().await.iter().any(|f| f.id == id));
+
+        fm.cancel_folder(&id, true).await.expect("历史里的文件夹应能删除");
+        fm.delete_folder(&id).await.unwrap();
+        assert!(fm.get_folder(&id).await.is_none());
+    }
+
+    /// 分享同步的文件夹不在这里回收
+    #[tokio::test]
+    async fn test_share_sync_folder_not_retired() {
+        let (fm, tmp) = fm_with_download_manager().await;
+        let pm_config = crate::config::PersistenceConfig {
+            db_path: tmp.path().join("history.db").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let pm = Arc::new(tokio::sync::Mutex::new(PersistenceManager::new(pm_config, tmp.path())));
+        fm.set_persistence_manager(pm).await;
+        let mut folder = FolderDownload::new("/s".into(), tmp.path().join("s"));
+        folder.backup_config_id = Some("share-sync:1".into());
+        folder.mark_completed();
+        let id = folder.id.clone();
+        fm.folders.write().await.insert(id.clone(), folder);
+        retire_completed_folder(&fm.folders, &fm.wal_dir, &fm.persistence_manager, &fm.persist_throttle, &id)
+            .await;
+        assert!(fm.folders.read().await.get(&id).is_some());
     }
 
     /// 取消文件夹下载并删除文件：只删本次下载产生的文件，目录里用户原有的文件、

@@ -1408,12 +1408,23 @@ impl HistoryDbManager {
 
     /// 加载所有文件夹历史
     pub fn load_all_folder_history(&self) -> Result<Vec<FolderPersisted>> {
+        let folders = self.query_folder_history(None)?;
+        info!("从数据库加载了 {} 条文件夹历史", folders.len());
+        Ok(folders)
+    }
+
+    /// 按 id 读一条文件夹历史
+    pub fn get_folder_history(&self, folder_id: &str) -> Result<Option<FolderPersisted>> {
+        Ok(self.query_folder_history(Some(folder_id))?.pop())
+    }
+
+    fn query_folder_history(&self, folder_id: Option<&str>) -> Result<Vec<FolderPersisted>> {
         let conn = self
             .conn
             .lock()
             .map_err(|e| anyhow!("获取数据库锁失败: {}", e))?;
 
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             r#"
             SELECT
                 folder_id, name, remote_root, local_root, status,
@@ -1423,11 +1434,17 @@ impl HistoryDbManager {
                 transfer_task_id, pending_files_json, owner_uid, backup_config_id,
                 skipped_count, skipped_size, skipped_entries_json
             FROM folder_history
+            {}
             ORDER BY completed_at DESC
             "#,
-        )?;
+            if folder_id.is_some() { "WHERE folder_id = ?1" } else { "" }
+        ))?;
+        let params: Vec<&dyn rusqlite::ToSql> = match &folder_id {
+            Some(id) => vec![id],
+            None => vec![],
+        };
 
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params.as_slice(), |row| {
             Ok(FolderHistoryRow {
                 folder_id: row.get(0)?,
                 name: row.get(1)?,
@@ -1465,8 +1482,6 @@ impl HistoryDbManager {
                 Err(e) => warn!("读取文件夹历史行失败: {}", e),
             }
         }
-
-        info!("从数据库加载了 {} 条文件夹历史", folders.len());
         Ok(folders)
     }
 
