@@ -85,6 +85,7 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
     history.value = [{ id, verb, name, status, error: error || undefined, at: Math.floor(Date.now() / 1000) }, ...history.value].slice(0, 200)
   }
   const clearHistory = () => { history.value = [] }
+  const removeRecord = (id: string) => { history.value = history.value.filter(h => h.id !== id) }
 
   // ===== 解压：压缩包路径 → 进行中的任务 =====
   const extracting = reactive<Record<string, ArchiveJob>>({})
@@ -330,7 +331,7 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
   }
 
   return {
-    changed, dismissed, speedText, history, clearHistory, record,
+    changed, dismissed, speedText, history, clearHistory, removeRecord, record,
     extracting, extractJobs, extract, cancelExtract, dropFinished,
     opJobs, pasteJobs, trackJob, cancelJob,
     installJobs, shownInstalls, watchInstalls,

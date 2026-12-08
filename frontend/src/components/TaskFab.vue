@@ -3,6 +3,8 @@
   <el-popover
       v-model:visible="open"
       trigger="click"
+      :hide-after="0"
+      transition="task-pop-fade"
       placement="top-end"
       :width="440"
       :popper-class="isMobile ? 'task-fab-popper is-full' : 'task-fab-popper'"
@@ -23,36 +25,36 @@
 
     <div class="task-pop">
       <div class="task-pop__head">
-        <el-radio-group v-model="tab">
-          <el-radio-button value="all">全部</el-radio-button>
-          <el-radio-button value="running">进行中 {{ running || '' }}</el-radio-button>
-          <el-radio-button value="done">已完成</el-radio-button>
-        </el-radio-group>
+        <!-- 左上角切换：默认只看进行中，点「全部」连记录一起看 -->
+        <el-button size="small" type="primary" plain @click="showAll = !showAll">{{ showAll ? '全部' : '进行中' }}</el-button>
         <span class="task-pop__actions">
-          <el-button v-if="tab !== 'running' && local.history.length" size="small" link @click="local.clearHistory()">清空本地记录</el-button>
+          <el-button v-if="showAll && local.history.length" class="task-pop__clear" size="small" type="danger" plain @click="local.clearHistory()">清空记录</el-button>
           <el-button v-if="isMobile" class="task-pop__close" :icon="Close" link aria-label="关闭" @click="open = false" />
         </span>
       </div>
 
       <div class="task-pop__list">
-        <template v-if="tab !== 'done'">
           <!-- 网盘下载 / 上传：逐个任务，单独暂停 / 继续 -->
           <template v-for="g in netGroups" :key="g.path">
             <div v-for="t in g.active" :key="t.id" class="task-row task-row--live">
               <div class="task-row__body">
                 <div class="task-row__line">
                   <span class="task-row__name" :title="t.name">{{ g.verb }} {{ t.name }}</span>
-                  <span class="task-row__meta">{{ t.paused ? '已暂停' : formatSpeed(t.speed) }} · {{ t.percent }}%</span>
                 </div>
                 <div class="task-row__line">
                   <div class="task-bar" :class="{ paused: t.paused }"><span :style="{ width: `${t.percent}%` }" /></div>
                 </div>
+                <div class="task-row__sub">
+                  <span class="task-row__subtext">{{ t.paused ? '已暂停' : netSpeed(t) }}</span>
+                  <span class="task-row__pct">{{ t.percent }}%</span>
+                </div>
               </div>
               <el-button
+                  class="task-row__action"
                   size="small"
                   :type="t.paused ? 'primary' : 'warning'"
                   plain
-                  :loading="busyId === t.id"
+                  :disabled="busyId === t.id"
                   @click="toggleOne(t)"
               >{{ t.paused ? '继续' : '暂停' }}</el-button>
             </div>
@@ -66,13 +68,16 @@
             <div class="task-row__body">
               <div class="task-row__line">
                 <span class="task-row__name" :title="u.name">上传 {{ u.name }}</span>
-                <span class="task-row__meta">{{ local.speedText(`up${u.id}`, u.loaded, u.size) }}</span>
               </div>
               <div class="task-row__line">
-                <el-progress :percentage="u.size ? Math.floor((u.loaded / u.size) * 100) : 100" :stroke-width="6" class="task-row__progress" />
+                <div class="task-bar"><span :style="{ width: `${u.size ? Math.floor((u.loaded / u.size) * 100) : 100}%` }" /></div>
+              </div>
+              <div class="task-row__sub">
+                <span class="task-row__subtext">{{ [local.speedText(`up${u.id}`, u.loaded, u.size)].filter(Boolean).join(' · ') }}</span>
+                <span class="task-row__pct">{{ u.size ? Math.floor((u.loaded / u.size) * 100) : 100 }}%</span>
               </div>
             </div>
-            <el-button size="small" type="danger" plain @click="local.cancelUpload(u)">取消</el-button>
+            <el-button class="task-row__action" size="small" type="danger" plain @click="local.cancelUpload(u)">取消</el-button>
           </div>
 
           <!-- 复制 / 移动 / 压缩 -->
@@ -80,13 +85,16 @@
             <div class="task-row__body">
               <div class="task-row__line">
                 <span class="task-row__name" :title="j.title">{{ JOB_VERB[j.kind] }} {{ j.title }}</span>
-                <span class="task-row__meta">{{ local.speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
               </div>
               <div class="task-row__line">
-                <el-progress :percentage="jobPercent(j)" :stroke-width="6" class="task-row__progress" />
+                <div class="task-bar"><span :style="{ width: `${jobPercent(j)}%` }" /></div>
+              </div>
+              <div class="task-row__sub">
+                <span class="task-row__subtext">{{ [local.speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
+                <span class="task-row__pct">{{ jobPercent(j) }}%</span>
               </div>
             </div>
-            <el-button size="small" type="danger" plain @click="local.cancelJob(j.id)">取消</el-button>
+            <el-button class="task-row__action" size="small" type="danger" plain @click="local.cancelJob(j.id)">取消</el-button>
           </div>
 
           <!-- 解压 -->
@@ -94,13 +102,16 @@
             <div class="task-row__body">
               <div class="task-row__line">
                 <span class="task-row__name" :title="j.archive">解压 {{ baseName(j.archive) }}</span>
-                <span class="task-row__meta">{{ local.speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
               </div>
               <div class="task-row__line">
-                <el-progress :percentage="jobPercent(j)" :stroke-width="6" class="task-row__progress" />
+                <div class="task-bar"><span :style="{ width: `${jobPercent(j)}%` }" /></div>
+              </div>
+              <div class="task-row__sub">
+                <span class="task-row__subtext">{{ [local.speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
+                <span class="task-row__pct">{{ jobPercent(j) }}%</span>
               </div>
             </div>
-            <el-button size="small" type="danger" plain @click="local.cancelExtract(j.archive)">取消</el-button>
+            <el-button class="task-row__action" size="small" type="danger" plain @click="local.cancelExtract(j.archive)">取消</el-button>
           </div>
 
           <!-- pkg 安装（主机后台安装，这里只显示） -->
@@ -108,17 +119,19 @@
             <div class="task-row__body">
               <div class="task-row__line">
                 <span class="task-row__name" :title="j.name">安装 {{ j.name }}</span>
-                <span class="task-row__meta">{{ [stageText(j.stage), local.speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
               </div>
               <div class="task-row__line">
-                <el-progress :percentage="jobPercent(j)" :stroke-width="6" class="task-row__progress" />
+                <div class="task-bar"><span :style="{ width: `${jobPercent(j)}%` }" /></div>
+              </div>
+              <div class="task-row__sub">
+                <span class="task-row__subtext">{{ [[stageText(j.stage), local.speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ')].filter(Boolean).join(' · ') }}</span>
+                <span class="task-row__pct">{{ jobPercent(j) }}%</span>
               </div>
             </div>
           </div>
-        </template>
 
         <!-- 记录：任务结束时记在浏览器里，最新的在前 -->
-        <template v-if="tab !== 'running'">
+        <template v-if="showAll">
           <div v-for="h in records.slice(0, RECORD_LIMIT)" :key="h.id" class="task-row task-row--record">
             <span class="task-row__icon" :class="h.status">
               <el-icon :size="16"><component :is="VERB_ICON[h.verb] || Document" /></el-icon>
@@ -131,11 +144,12 @@
                 <span v-if="h.error" class="task-row__error" :title="h.error">· {{ h.error }}</span>
               </div>
             </div>
-            <el-tag size="small" round :type="STATUS[h.status].type" disable-transitions>{{ STATUS[h.status].text }}</el-tag>
+            <el-tag class="task-row__action" :type="STATUS[h.status].type" disable-transitions>{{ STATUS[h.status].text }}</el-tag>
+            <el-button class="task-row__action" size="small" type="danger" plain @click="local.removeRecord(h.id)">删除</el-button>
           </div>
         </template>
 
-        <div v-if="isEmpty" class="task-pop__empty">{{ tab === 'done' ? '没有记录' : '没有进行中的任务' }}</div>
+        <div v-if="isEmpty" class="task-pop__empty">{{ showAll ? '没有任务' : '没有进行中的任务' }}</div>
       </div>
     </div>
   </el-popover>
@@ -151,6 +165,7 @@ import { pauseDownload, resumeDownload, pauseFolderDownload, resumeFolderDownloa
 import { pauseUpload, resumeUpload } from '@/api/upload'
 import type { SummaryItem } from '@/api/taskSummary'
 import { formatSpeed } from '@/api/utils'
+import { formatETA } from '@/utils/backupStatus'
 import { useTaskSummaryStore } from '@/stores/taskSummary'
 import { useLocalTasksStore, JOB_VERB, jobPercent, stageText, type TaskRecord } from '@/stores/localTasks'
 import { useIsMobile } from '@/utils/responsive'
@@ -175,7 +190,8 @@ const formatTime = (sec: number) => {
 const router = useRouter()
 const isMobile = useIsMobile()
 const open = ref(false)
-const tab = ref<'all' | 'running' | 'done'>('all')
+// 默认只看没完成的；右上角「全部」连记录一起看
+const showAll = ref(false)
 
 const summary = useTaskSummaryStore()
 const { download, upload, downloadIndicator, uploadIndicator } = storeToRefs(summary)
@@ -183,14 +199,15 @@ const local = useLocalTasksStore()
 onMounted(() => local.start())
 
 // ===== 网盘下载 / 上传：未结束的任务来自汇总接口（后端最多给 50 个），不拉完整列表 =====
-interface NetTask { id: string; kind: SummaryItem['kind']; name: string; percent: number; speed: number; paused: boolean }
+interface NetTask { id: string; kind: SummaryItem['kind']; name: string; percent: number; speed: number; paused: boolean; left: number }
 const pct = (done = 0, total = 0) => total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 0
 const toNet = (items: SummaryItem[] | undefined): NetTask[] => (items ?? []).map(i => ({
   id: i.id, kind: i.kind, name: i.name, percent: pct(i.done_bytes, i.total_bytes), speed: i.speed, paused: i.paused,
+  left: Math.max(0, i.total_bytes - i.done_bytes),
 }))
 
 watch(open, (v) => {
-  if (v) tab.value = running.value > 0 ? 'running' : 'all'
+  if (v) showAll.value = false
 })
 
 const netGroups = computed(() => [
@@ -234,10 +251,13 @@ const failed = computed(() => (downloadIndicator.value?.failed ?? 0) + (uploadIn
 const isEmpty = computed(() => {
   const live = netGroups.value.reduce((n, g) => n + g.active.length, 0) +
     liveUploads.value.length + livePastes.value.length + liveExtracts.value.length + liveInstalls.value.length
-  if (tab.value === 'running') return live === 0
-  if (tab.value === 'done') return records.value.length === 0
-  return live + records.value.length === 0
+  return showAll.value ? live + records.value.length === 0 : live === 0
 })
+
+// 进度条下面：速度 · 剩余时间（与本地任务同一格式）
+function netSpeed(t: NetTask): string {
+  return t.speed > 0 && t.left > 0 ? `${formatSpeed(t.speed)} · 剩余 ${formatETA(t.left, t.speed)}` : formatSpeed(t.speed)
+}
 
 function go(path: string) {
   open.value = false
@@ -336,20 +356,16 @@ function go(path: string) {
 }
 
 .task-pop {
-  // tab 居中，清空 / 关闭贴右边
   &__head {
-    position: relative;
     display: flex;
     align-items: center;
-    justify-content: center;
-    margin-bottom: 16px;
-
-    // 介于 small 和默认之间
-    :deep(.el-radio-button__inner) {
-      padding: 7px 14px;
-      font-size: 13px;
-    }
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+    // 与卡片右边对齐：列表给滚动条留了 12px、又往外借了 6px
+    padding-right: 6px;
   }
+
 
   &__empty {
     padding: 16px 0;
@@ -359,13 +375,13 @@ function go(path: string) {
   }
 
   &__actions {
-    position: absolute;
-    right: 0;
-    top: 50%;
-    transform: translateY(-50%);
     display: flex;
     align-items: center;
     gap: 8px;
+
+    .el-button + .el-button {
+      margin-left: 0;
+    }
   }
 
   &__close {
@@ -396,6 +412,7 @@ function go(path: string) {
   // 进行中：名称 + 进度 | 右侧垂直居中的按钮；记录：图标 | 名称 + 类型·时间 | 状态
   &--live,
   &--record {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -423,6 +440,15 @@ function go(path: string) {
       color: var(--el-color-info);
       background: var(--el-fill-color);
     }
+  }
+
+  // 卡片右侧的按钮 / 状态标签一样大
+  &__action {
+    flex-shrink: 0;
+    min-width: 56px;
+    height: 24px;
+    justify-content: center;
+    font-size: 12px;
   }
 
   &__body {
@@ -507,6 +533,19 @@ function go(path: string) {
     color: var(--el-color-danger);
   }
 
+  // 进度条下方：左边速度 / 剩余时间，右边百分比
+  &__subtext {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__pct {
+    flex-shrink: 0;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+
   &__time {
     margin-left: auto;
     flex-shrink: 0;
@@ -553,6 +592,17 @@ function go(path: string) {
 </style>
 
 <style lang="scss">
+// 点空白处关闭要跟手：el-popover 默认关闭前等 200ms，再淡出 200ms
+.task-pop-fade-enter-active,
+.task-pop-fade-leave-active {
+  transition: opacity 0.1s;
+}
+
+.task-pop-fade-enter-from,
+.task-pop-fade-leave-to {
+  opacity: 0;
+}
+
 // 手机：任务面板全屏（popover 挂在 body 上，scoped 样式管不到）
 .task-fab-popper.is-full {
   position: fixed !important;
@@ -580,6 +630,25 @@ function go(path: string) {
   .task-pop__list {
     flex: 1;
     max-height: none;
+  }
+
+  // 按钮跟在标签后面，关闭按钮单独靠右
+  .task-pop__head {
+    justify-content: flex-start;
+  }
+
+  .task-pop__actions {
+    flex: 1;
+  }
+
+  // 清空记录排在按钮组最后（在「进行中 / 全部」右边）
+  .task-pop__clear {
+    order: 1;
+  }
+
+  .task-pop__actions .task-pop__close {
+    order: 2;
+    margin-left: auto !important; // 压过按钮间去间距的 margin-left: 0
   }
 }
 </style>
