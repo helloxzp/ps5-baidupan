@@ -1,5 +1,5 @@
 <template>
-  <!-- 本地文件操作的界面：剪贴板条、任务列表、各个弹窗。状态和逻辑在 useLocalFileOps -->
+  <!-- 本地文件操作的界面：剪贴板条、各个弹窗。状态和逻辑在 useLocalFileOps；任务进度在右下角任务按钮（TaskFab） -->
   <!-- 剪贴板 -->
   <div v-if="ops.clipboard" class="clipboard-bar">
     <el-icon class="clipboard-bar__icon">
@@ -9,100 +9,6 @@
     <span class="clipboard-bar__text">已{{ ops.clipboard.mode === 'move' ? '剪切' : '复制' }} {{ ops.clipboardLabel }}，进入目标文件夹后粘贴</span>
     <el-button type="primary" size="small" :disabled="ops.readOnly" @click="ops.paste">{{ ops.readOnly ? '这里只读' : '粘贴到这里' }}</el-button>
     <el-button size="small" text @click="ops.clipboard = null">取消</el-button>
-  </div>
-
-  <!-- 任务列表（上传 / 复制移动 / 解压 / 安装）：两个以上时默认折叠，只显示一个（优先进行中的），点标题展开 -->
-  <div v-if="ops.taskCount > 0" class="task-panel" :class="{ 'is-mobile': isMobile }">
-    <div v-if="ops.taskCount > 1" class="task-panel__head" @click="ops.toggleTasks">
-      <el-icon :class="['task-panel__arrow', { collapsed: ops.tasksCollapsed }]"><ArrowDown /></el-icon>
-      <span>{{ ops.taskCount }} 个任务<template v-if="ops.runningCount">，{{ ops.runningCount }} 个进行中</template></span>
-      <span class="task-panel__toggle">{{ ops.tasksCollapsed ? '展开' : '收起' }}</span>
-    </div>
-    <div class="task-panel__body">
-    <!-- 上传进度 -->
-    <div v-if="ops.uploads.length > 0" v-show="!ops.showOneTask || ops.oneTaskKey.startsWith('up')" class="upload-list">
-      <div v-for="u in ops.uploads" v-show="!ops.showOneTask || ops.oneTaskKey === `up${u.id}`" :key="u.id" class="upload-item">
-        <span class="upload-name">{{ u.name }}</span>
-        <el-progress
-            :percentage="u.size ? Math.floor((u.loaded / u.size) * 100) : 100"
-            :status="u.error ? 'exception' : u.done ? 'success' : undefined"
-            :show-text="!u.done"
-            :stroke-width="6"
-            class="upload-progress"
-        />
-        <div class="task-tail">
-          <el-button v-if="u.done" size="small" type="success" @click="ops.uploads = ops.uploads.filter(x => x !== u)">完成</el-button>
-          <span v-if="!u.done && !u.error" class="task-speed">{{ ops.speedText(`up${u.id}`, u.loaded, u.size) }}</span>
-          <span v-if="u.error" class="upload-error">{{ u.error }}</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- 复制 / 移动进度 -->
-    <div v-if="ops.pasteJobs.length > 0" v-show="!ops.showOneTask || ops.oneTaskKey.startsWith('op')" class="upload-list">
-      <div v-for="j in ops.pasteJobs" v-show="!ops.showOneTask || ops.oneTaskKey === `op${j.id}`" :key="j.id" class="upload-item">
-        <span class="upload-name">{{ ops.JOB_VERB[j.kind] }} {{ j.title }}</span>
-        <el-progress
-            :percentage="ops.jobPercent(j)"
-            :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
-            :show-text="j.status !== 'done'"
-            :stroke-width="6"
-            class="upload-progress"
-        />
-        <div class="task-tail">
-          <el-button v-if="j.status === 'done'" size="small" type="success" @click="ops.dismissed.add(j.id)">完成</el-button>
-          <span v-if="j.status === 'running'" class="task-speed">{{ ops.speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
-          <el-button v-if="j.status === 'running'" size="small" type="danger" @click="ops.cancelJob(j.id)">取消</el-button>
-          <span v-if="j.error" class="upload-error">{{ j.error }}</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- 解压进度 -->
-    <div v-if="ops.extractJobs.length > 0" v-show="!ops.showOneTask || ops.oneTaskKey.startsWith('ex')" class="upload-list">
-      <div v-for="j in ops.extractJobs" v-show="!ops.showOneTask || ops.oneTaskKey === `ex${j.id}`" :key="j.id" class="upload-item">
-        <span class="upload-name" :title="j.archive">解压 {{ baseName(j.archive) }}</span>
-        <el-progress
-            :percentage="j.status === 'done' ? 100 : j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
-            :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
-            :show-text="j.status !== 'done'"
-            :stroke-width="6"
-            class="upload-progress"
-        />
-        <div class="task-tail">
-          <template v-if="j.status === 'running'">
-            <span class="task-speed">{{ ops.speedText(j.id, j.done_bytes, j.total_bytes) }}</span>
-            <el-button size="small" type="danger" @click="ops.handleExtract({ path: j.archive, name: baseName(j.archive) })">取消</el-button>
-          </template>
-          <el-button v-else-if="j.status === 'done'" size="small" type="success" @click="ops.dropFinished(j.id)">完成</el-button>
-          <template v-else>
-            <span class="upload-error">{{ j.error || '解压失败' }}</span>
-            <el-button size="small" @click="ops.dropFinished(j.id)">关闭</el-button>
-          </template>
-        </div>
-      </div>
-    </div>
-
-    <!-- 安装进度（主机后台安装，这里只显示） -->
-    <div v-if="ops.shownInstalls.length > 0" v-show="!ops.showOneTask || ops.oneTaskKey.startsWith('in')" class="upload-list">
-      <div v-for="j in ops.shownInstalls" v-show="!ops.showOneTask || ops.oneTaskKey === `in${j.id}`" :key="j.id" class="upload-item">
-        <span class="upload-name" :title="j.name">安装 {{ j.name }}</span>
-        <el-progress
-            :percentage="j.status === 'done' ? 100 : j.total_bytes > 0 ? Math.floor((j.done_bytes / j.total_bytes) * 100) : 0"
-            :status="j.status === 'failed' ? 'exception' : j.status === 'done' ? 'success' : undefined"
-            :show-text="j.status !== 'done'"
-            :stroke-width="6"
-            class="upload-progress"
-        />
-        <div class="task-tail">
-          <el-button v-if="j.status === 'done'" size="small" type="success" @click="ops.dismissed.add(j.id)">完成</el-button>
-          <span v-if="j.status === 'running'" class="task-speed">{{ [ops.stageText(j.stage), ops.speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
-          <span v-else-if="j.status === 'untracked'" class="task-speed">已交给主机，进度看主机通知</span>
-          <span v-if="j.error" class="upload-error">{{ j.error }}</span>
-        </div>
-      </div>
-    </div>
-    </div>
   </div>
 
   <!-- 弹窗都挂到 body：在文件浏览弹窗里打开时不会被外层弹窗裁住 -->
@@ -262,7 +168,7 @@
 
 <script setup lang="ts">
 import { inject } from 'vue'
-import { Scissor, CopyDocument, ArrowDown, Picture, Document, Download } from '@element-plus/icons-vue'
+import { Scissor, CopyDocument, Picture, Document, Download } from '@element-plus/icons-vue'
 import { formatFileSize } from '@/api/filesystem'
 import type { StatInfo } from '@/api/localFiles'
 import FilePickerModal from '@/components/FilePicker/FilePickerModal.vue'
@@ -288,19 +194,6 @@ function parentOf(path: string): string {
 </script>
 
 <style scoped lang="scss">
-.task-speed {
-  /* 窗口窄时速度文字省略，不能挤出去盖住进度条 */
-  flex-shrink: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
 .clipboard-bar {
   display: flex;
   align-items: center;
@@ -486,108 +379,4 @@ function parentOf(path: string): string {
   font-size: 12px;
 }
 
-.task-panel {
-  border-bottom: 1px solid #e0e0e0;
-
-  &__head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 20px;
-    font-size: 13px;
-    color: var(--el-text-color-regular);
-    cursor: pointer;
-    user-select: none;
-
-    &:hover {
-      background: var(--el-fill-color-light);
-    }
-  }
-
-  &__arrow {
-    transition: transform 0.2s;
-
-    &.collapsed {
-      transform: rotate(-90deg);
-    }
-  }
-
-  &__toggle {
-    margin-left: auto;
-    color: var(--el-color-primary);
-  }
-
-  &__body {
-    max-height: 200px;
-    overflow-y: auto;
-  }
-}
-
-.upload-list {
-  padding: 8px 20px;
-
-  .upload-item {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-size: 13px;
-  }
-
-  /* 名字和速度两边等分，进度条固定 40% 宽，落在一行的中间 */
-  .upload-name {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .upload-progress {
-    flex: 0 1 40%;
-    min-width: 80px;
-  }
-
-  /* 速度、取消、出错信息放一组，和名字等宽，进度条才在正中 */
-  .task-tail {
-    flex: 1 1 0;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 12px;
-    overflow: hidden;
-
-    .el-button {
-      flex-shrink: 0;
-    }
-  }
-
-  .upload-error {
-    color: var(--el-color-danger);
-  }
-}
-
-/* 手机上一行放不下：名字占第一行，进度条和速度、按钮放第二行 */
-.task-panel.is-mobile .upload-list {
-  padding: 8px 12px;
-
-  .upload-item {
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-
-  .upload-name {
-    flex: 1 1 100%;
-  }
-
-  .upload-progress {
-    flex: 1 1 0;
-    min-width: 60px;
-  }
-
-  .task-tail {
-    flex: 0 1 auto;
-    max-width: 60%;
-  }
-}
 </style>
