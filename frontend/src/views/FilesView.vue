@@ -259,7 +259,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="210" fixed="right" align="right" header-align="center">
+        <el-table-column label="操作" width="270" fixed="right" align="right" header-align="center">
           <template #default="{ row }">
             <template v-if="row.fs_id !== UP_FSID">
             <!-- 分享按钮 -->
@@ -269,6 +269,21 @@
                 @click.stop="handleSingleShare(row)"
             >
               分享
+            </el-button>
+            <el-button
+                type="danger"
+                size="small"
+                @click.stop="confirmDeleteFiles([row])"
+            >
+              删除
+            </el-button>
+            <!-- 重命名按钮 -->
+            <el-button
+                type="warning"
+                size="small"
+                @click.stop="handleSingleRename(row)"
+            >
+              重命名
             </el-button>
             <!-- 文件下载按钮 -->
             <el-button
@@ -288,14 +303,6 @@
                 @click.stop="handleDownloadFolder(row)"
             >
               下载
-            </el-button>
-            <!-- 重命名按钮 -->
-            <el-button
-                type="warning"
-                size="small"
-                @click.stop="handleSingleRename(row)"
-            >
-              重命名
             </el-button>
             </template>
           </template>
@@ -354,6 +361,14 @@
                 @click.stop="handleSingleShare(item)"
             >
               <el-icon><Link /></el-icon>
+            </el-button>
+            <el-button
+                type="danger"
+                circle
+                title="删除"
+                @click.stop="confirmDeleteFiles([item])"
+            >
+              <el-icon><Delete /></el-icon>
             </el-button>
             <el-button
                 type="primary"
@@ -607,6 +622,7 @@ import {ElMessage, ElMessageBox} from 'element-plus'
 import type {InputInstance, TableInstance} from 'element-plus'
 import {
   getFileList,
+  getCachedFileList,
   searchFiles,
   formatFileSize,
   formatTime,
@@ -793,10 +809,6 @@ const searchWrapperRef = ref<HTMLElement | null>(null)
 let fileRequestVersion = 0
 // 每页条数：百度接口一次要 0.6~1.8 秒，一页多拿点，大多数目录一次就加载完
 const PAGE_SIZE = 200
-// 进过的目录先显示上次的列表，同时后台重新获取（百度接口慢，进目录 / 返回上级不用干等）
-// ponytail: 只按「账号 + 排序 + 目录」记最近 50 个目录，增删改后靠重新获取纠正
-const dirCache = new Map<string, { list: FileItem[]; hasMore: boolean; page: number }>()
-const dirCacheKey = (uid: unknown, dir: string) => `${uid}|${sortOrder.value}|${sortDesc.value}|${normalizeDirPath(dir)}`
 
 // 「定位到网盘」高亮的文件路径（从上传管理跳转过来时设置，切换目录后清除）
 const locatedPath = ref<string | null>(null)
@@ -843,33 +855,36 @@ async function loadFiles(
   // 换了目录：新列表出来后回到顶部（加载前不滚，加载中遮罩跟着可视区域走）；刷新当前目录保持位置
   const dirChanged = !append && normalizeDirPath(dir) !== normalizeDirPath(currentDir.value)
 
-  // 进别的目录且之前来过：先显示缓存，不挡加载遮罩（刷新当前目录不用缓存，列表本来就在）
-  const cached = !append && normalizeDirPath(dir) !== normalizeDirPath(currentDir.value)
-      ? dirCache.get(dirCacheKey(ownerUid, dir))
-      : undefined
-  if (cached) {
-    fileList.value = cached.list
-    currentDir.value = dir
-    scrollListToTop()
-    hasMore.value = cached.hasMore
-    currentPage.value = cached.page
-    selectedFiles.value = []
-    syncDirToUrl(dir)
-  }
-
   if (append) {
     loadingMore.value = true
   } else {
-    loading.value = !cached
+    loading.value = true
     pendingDir.value = dir
     locatedPath.value = null
     // 切换目录/刷新时，清掉可能残留的分页 loading，避免被上一目录的在途分页请求
     // 卡住（其回调因版本过期而不再复位 loadingMore）
     loadingMore.value = false
-    if (!cached) {
-      currentPage.value = 1
-      hasMore.value = true
-    }
+    currentPage.value = 1
+    hasMore.value = true
+  }
+
+  // 进别的目录（或首次打开）：先显示后端缓存的上次列表，同时实时获取（百度接口慢，不用干等）。
+  // 刷新当前目录不用缓存，列表本来就在
+  let fresh = false
+  if (!append && (dirChanged || fileList.value.length === 0)) {
+    getCachedFileList(dir, PAGE_SIZE, sortOrder.value, sortDesc.value)
+      .then((cached) => {
+        if (fresh || version !== fileRequestVersion) return
+        fileList.value = cached.list
+        currentDir.value = dir
+        if (dirChanged) scrollListToTop()
+        hasMore.value = cached.has_more
+        currentPage.value = cached.page
+        selectedFiles.value = []
+        syncDirToUrl(dir)
+        loading.value = false
+      })
+      .catch(() => {}) // 没缓存：等实时结果
   }
 
   // 追加时请求下一页；页码只在成功后前进，避免失败时无限累加
@@ -877,6 +892,7 @@ async function loadFiles(
 
   try {
     const data = await getFileList(dir, requestPage, PAGE_SIZE, sortOrder.value, sortDesc.value)
+    fresh = true
     if (version !== fileRequestVersion) return 'ok'
 
     if (append) {
@@ -896,9 +912,6 @@ async function loadFiles(
 
     hasMore.value = data.has_more
     currentPage.value = data.page
-    dirCache.delete(dirCacheKey(ownerUid, dir)) // 删了再加，Map 的顺序就是最近使用顺序
-    dirCache.set(dirCacheKey(ownerUid, dir), { list: fileList.value, hasMore: data.has_more, page: data.page })
-    if (dirCache.size > 50) dirCache.delete(dirCache.keys().next().value!)
     return 'ok'
   } catch (error: any) {
     if (version !== fileRequestVersion) return 'ok'
@@ -937,7 +950,8 @@ function handleSortChange({ prop, order }: { prop: string; order: 'ascending' | 
 async function loadNextPage() {
   // loading 为 true 表示正在切换目录/刷新（首屏加载中），此时 currentDir 仍是旧值，
   // 不能触发分页，否则会用旧目录发出 page+1 请求并覆盖掉目录跳转结果
-  if (loading.value || loadingMore.value || !hasMore.value) return
+  // pendingDir 非空：显示的是缓存列表、实时结果还没回来，翻页会让那次请求作废
+  if (loading.value || loadingMore.value || !hasMore.value || pendingDir.value !== null) return
   await loadFiles(currentDir.value, true)
 }
 

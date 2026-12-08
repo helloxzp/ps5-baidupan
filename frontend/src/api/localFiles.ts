@@ -216,7 +216,7 @@ export async function renameLocalFile(path: string, newName: string): Promise<vo
 
 async function call<T>(promise: Promise<{ data: ApiResponse<T> }>, fallback: string): Promise<T> {
     const { data } = await promise
-    if (data.code !== 0) throw new Error(data.message || fallback)
+    if (data.code !== 0) throw Object.assign(new Error(data.message || fallback), { code: data.code })
     return data.data as T
 }
 
@@ -266,8 +266,11 @@ export function startHash(path: string, algo: 'md5' | 'crc32'): Promise<string> 
     return call(apiClient.post('/local-files/hash', { path, algo }), '校验失败')
 }
 
-export function startPaste(sources: string[], destDir: string, mode: 'copy' | 'move'): Promise<string> {
-    return call(apiClient.post('/local-files/paste', { sources, dest_dir: destDir, mode }), '粘贴失败')
+/** 粘贴的目标里已有同名（message 是重名的名字），带上 onConflict 再粘贴一次 */
+export const PASTE_CONFLICT = 4090
+
+export function startPaste(sources: string[], destDir: string, mode: 'copy' | 'move', onConflict?: 'overwrite' | 'keep'): Promise<string> {
+    return call(apiClient.post('/local-files/paste', { sources, dest_dir: destDir, mode, on_conflict: onConflict }), '粘贴失败')
 }
 
 export type ZipLevel = 'store' | 'fast' | 'normal' | 'best'

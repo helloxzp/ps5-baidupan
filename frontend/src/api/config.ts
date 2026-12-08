@@ -48,6 +48,9 @@ export interface ServerConfig {
   cors_origins: string[]
   /** PS5：待机休眠模式。never 永不休眠 / auto 有任务时不休眠 / off 关闭 */
   standby_mode?: 'never' | 'auto' | 'off'
+  /** 网盘列目录用轻量接口（默认开） */
+  light_file_list?: boolean
+  https_download?: boolean
 }
 
 /// 下载配置

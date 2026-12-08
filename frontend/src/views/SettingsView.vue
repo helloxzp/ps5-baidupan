@@ -990,6 +990,24 @@
                     </div>
                     <div class="system-action">
                       <div>
+                        <div class="system-action-title">轻量列表接口</div>
+                        <div class="system-action-desc">
+                          网盘管理列目录时用返回字段更少的接口（参考 BaiduPCS-Go），出错时自动改用标准接口；关闭则一直用标准接口
+                        </div>
+                      </div>
+                      <el-switch v-model="formData.server.light_file_list" />
+                    </div>
+                    <div class="system-action">
+                      <div>
+                        <div class="system-action-title">下载使用 HTTPS</div>
+                        <div class="system-action-desc">
+                          下载链接走 https，数据在路上被改动会直接报错重试，不会悄悄写坏文件；有的节点不支持 https 会被跳过。关闭则用百度给的原链接（可能是 http）
+                        </div>
+                      </div>
+                      <el-switch v-model="formData.server.https_download" />
+                    </div>
+                    <div class="system-action">
+                      <div>
                         <div class="system-action-title">清除日志</div>
                         <div class="system-action-desc">
                           删除旧的日志文件，并清空当前日志

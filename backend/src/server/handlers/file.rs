@@ -34,6 +34,9 @@ pub struct FileListQuery {
     /// 指定账号（跨账号复制 / 移动时浏览目标账号目录）；缺省为活跃账号
     #[serde(default)]
     pub uid: Option<u64>,
+    /// true：只读内存缓存——有就返回上次的列表（带 cached_at），没有返回 404，都不请求百度
+    #[serde(default)]
+    pub cached: bool,
 }
 
 /// errno=-6（身份校验失败）在预热重试后仍未恢复时，给用户的可操作提示。
@@ -61,7 +64,7 @@ fn default_page_size() -> u32 {
 }
 
 /// 带加密信息的文件项
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FileItemWithEncryption {
     /// 原始文件信息
     #[serde(flatten)]
@@ -79,7 +82,7 @@ pub struct FileItemWithEncryption {
 }
 
 /// 文件列表响应
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FileListData {
     /// 文件列表（带加密信息）
     pub list: Vec<FileItemWithEncryption>,
@@ -91,6 +94,9 @@ pub struct FileListData {
     pub total: usize,
     /// 是否还有更多数据
     pub has_more: bool,
+    /// 来自缓存时的缓存时间（秒）；实时获取的没有这个字段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_at: Option<i64>,
 }
 
 /// 获取文件列表
@@ -117,16 +123,24 @@ pub async fn get_file_list(
         }
     };
 
+    let cache_key = format!(
+        "{}|{}|{}|{}|{}|{}",
+        client.uid(), params.order, params.desc, params.page, params.page_size, params.dir
+    );
+    if params.cached {
+        if let Some((json, at)) = list_cache_get(&cache_key) {
+            if let Ok(mut data) = serde_json::from_str::<FileListData>(&json) {
+                data.cached_at = Some(at);
+                return Ok(Json(ApiResponse::success(data)));
+            }
+        }
+        // 没缓存：不替调用方去请求百度，它自己会再发一次实时请求
+        return Ok(Json(ApiResponse::error(404, "没有缓存".to_string())));
+    }
+
     // 获取文件列表（透传百度支持的排序参数）
-    let mut result = client
-        .get_file_list_ordered(
-            &params.dir,
-            params.page,
-            params.page_size,
-            &params.order,
-            params.desc,
-        )
-        .await;
+    let light = state.config.read().await.server.light_file_list;
+    let mut result = list_dir(&client, &params, light).await;
 
     // errno=-6（身份校验失败）自愈：预热刷新会话后重试一次
     if let Err(e) = &result {
@@ -135,15 +149,7 @@ pub async fn get_file_list(
             match state.warmup_for_or_active(target_uid).await {
                 Ok(true) => {
                     if let Some(c) = state.client_for_or_active(target_uid).await {
-                        result = c
-                            .get_file_list_ordered(
-                                &params.dir,
-                                params.page,
-                                params.page_size,
-                                &params.order,
-                                params.desc,
-                            )
-                            .await;
+                        result = list_dir(&c, &params, light).await;
                     }
                 }
                 Ok(false) => warn!("预热跳过（用户未登录）"),
@@ -229,7 +235,11 @@ pub async fn get_file_list(
                 page: params.page,
                 total,
                 has_more,
+                cached_at: None,
             };
+            if let Ok(json) = serde_json::to_string(&data) {
+                list_cache_put(cache_key, json);
+            }
             info!("成功获取 {} 个文件/文件夹, has_more={}", total, has_more);
             Ok(Json(ApiResponse::success(data)))
         }
@@ -245,6 +255,39 @@ pub async fn get_file_list(
             )))
         }
     }
+}
+
+/// 列一页目录。light：用轻量接口 /api/list（BaiduPCS-Go 用的那个），出错再用标准接口试一次
+async fn list_dir(
+    client: &crate::netdisk::NetdiskClient,
+    p: &FileListQuery,
+    light: bool,
+) -> anyhow::Result<crate::netdisk::FileListResponse> {
+    if light {
+        match client.get_file_list_light(&p.dir, p.page, p.page_size, &p.order, p.desc).await {
+            Ok(r) => return Ok(r),
+            Err(e) => warn!("轻量列表接口失败，改用标准接口: {}", e),
+        }
+    }
+    client.get_file_list_ordered(&p.dir, p.page, p.page_size, &p.order, p.desc).await
+}
+
+/// 目录列表缓存（内存）：进目录先显示上次的列表，再实时获取。
+/// ponytail: 最近 10 页、线性查找；存序列化后的 JSON，比留着结构体省内存
+static LIST_CACHE: std::sync::Mutex<std::collections::VecDeque<(String, String, i64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+const LIST_CACHE_MAX: usize = 10;
+
+fn list_cache_get(key: &str) -> Option<(String, i64)> {
+    let cache = LIST_CACHE.lock().ok()?;
+    cache.iter().find(|(k, _, _)| k == key).map(|(_, json, at)| (json.clone(), *at))
+}
+
+fn list_cache_put(key: String, json: String) {
+    let Ok(mut cache) = LIST_CACHE.lock() else { return };
+    cache.retain(|(k, _, _)| *k != key);
+    cache.push_front((key, json, chrono::Utc::now().timestamp()));
+    cache.truncate(LIST_CACHE_MAX);
 }
 
 /// 判断文件名是否为加密文件格式
@@ -1242,6 +1285,18 @@ pub async fn rename_file(
 #[cfg(test)]
 mod filemanager_validation_tests {
     use super::*;
+
+    #[test]
+    fn test_list_cache_latest_wins_and_capped() {
+        list_cache_put("k".into(), "1".into());
+        list_cache_put("k".into(), "2".into());
+        assert_eq!(list_cache_get("k").unwrap().0, "2");
+        for i in 0..LIST_CACHE_MAX {
+            list_cache_put(format!("x{i}"), String::new());
+        }
+        assert!(list_cache_get("k").is_none());
+        assert!(LIST_CACHE.lock().unwrap().len() <= LIST_CACHE_MAX);
+    }
 
     #[test]
     fn test_parent_dir_of_root_child() {

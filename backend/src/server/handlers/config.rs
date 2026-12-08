@@ -287,6 +287,8 @@ pub async fn update_config(
         // 更新内存中的配置
         *guard = new_config.clone();
         crate::notification::apply_config(&new_config.notification);
+        crate::netdisk::client::HTTPS_DOWNLOAD
+            .store(new_config.server.https_download, std::sync::atomic::Ordering::Relaxed);
         (validation_result, proxy_changed)
     };
 

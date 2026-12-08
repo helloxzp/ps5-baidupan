@@ -592,6 +592,8 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   min-width: 0;
   flex: 1 1 320px;
   overflow: hidden;
+  /* Element Plus 的单选按钮用 outline 画边框，画在盒子外 1px；不留这 1px 会被上面的 hidden 裁掉 */
+  padding: 1px;
 
   :deep(.el-breadcrumb) {
     min-width: 0;
@@ -732,7 +734,6 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   flex: 1;
   padding: 4px 20px 20px; // 表头紧贴工具栏
   overflow: auto;
-  scrollbar-gutter: stable; // 预留滚动条位置：内容变长出现滚动条时表格宽度不变，表头不抖
 }
 
 .loading-more {

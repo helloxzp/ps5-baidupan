@@ -3,6 +3,7 @@
 //! 提供跨模块使用的通用组件
 
 pub mod atomic_write;
+pub mod dns_cache;
 mod memory_monitor;
 pub mod path_utils;
 pub mod proxy;

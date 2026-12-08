@@ -145,6 +145,15 @@ pub fn free_name(dest: &Path, src: &Path) -> PathBuf {
     (2..).map(|n| dest.join(format!("{stem} ({n}){ext}"))).find(|p| p.symlink_metadata().is_err()).unwrap()
 }
 
+/// 粘贴 src 到 dest 时会被覆盖掉的已有同名项；没有、或者那就是 src 自己（含 src 在它里面）时为 None
+pub fn replace_target(src: &Path, dest: &Path, moving: bool) -> Option<PathBuf> {
+    if moving && src.parent() == Some(dest) {
+        return None; // 移回原处，什么都不做
+    }
+    let t = dest.join(src.file_name()?);
+    (t.symlink_metadata().is_ok() && !src.starts_with(&t)).then_some(t)
+}
+
 /// 复制文件 / 文件夹（保留权限；符号链接复制成链接）。每写一块调一次 `progress(字节数)`，它返回错误就停（取消）。
 pub fn copy_tree(src: &Path, dst: &Path, progress: &dyn Fn(u64) -> io::Result<()>) -> io::Result<()> {
     let meta = src.symlink_metadata()?;
@@ -174,13 +183,15 @@ pub fn copy_tree(src: &Path, dst: &Path, progress: &dyn Fn(u64) -> io::Result<()
     }
 }
 
-/// 把 sources 复制或移动到文件夹 dest 里（重名自动加 " (2)"）。
+/// 把 sources 复制或移动到文件夹 dest 里。重名时 overwrite 就替换掉已有的（复制先写到 " (2)"，
+/// 写完才删旧的、改回原名，中途失败旧的还在），否则自动加 " (2)" 保留两者。
 /// 同一分区内的移动直接改名；跨分区的复制完再删来源。`total(字节数)` 在开始复制前调用一次。
 /// 出错时删掉复制了一半的目标，来源原封不动。
 pub fn copy_or_move(
     sources: &[PathBuf],
     dest: &Path,
     moving: bool,
+    overwrite: bool,
     total: impl FnOnce(u64),
     progress: &dyn Fn(u64) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -189,18 +200,29 @@ pub fn copy_or_move(
     let dest_dev = dest.metadata()?.dev();
     let mut to_copy = Vec::new();
     for src in sources {
+        let replace = if overwrite { replace_target(src, dest, moving) } else { None };
         let target = free_name(dest, src);
         if moving && src.symlink_metadata()?.dev() == dest_dev {
-            rename_path(src, &target)?;
+            match &replace {
+                Some(old) => {
+                    super::delete::delete(old)?;
+                    rename_path(src, old)?;
+                }
+                None => rename_path(src, &target)?,
+            }
             continue;
         }
-        to_copy.push((src, target));
+        to_copy.push((src, target, replace));
     }
-    total(to_copy.iter().map(|(s, _)| tree_size(s)).sum());
-    for (src, target) in &to_copy {
+    total(to_copy.iter().map(|(s, _, _)| tree_size(s)).sum());
+    for (src, target, replace) in &to_copy {
         if let Err(e) = copy_tree(src, target, progress) {
             let _ = super::delete::delete(target);
             return Err(e);
+        }
+        if let Some(old) = replace {
+            super::delete::delete(old)?;
+            rename_path(target, old)?;
         }
         if moving {
             match super::delete::delete(src) {

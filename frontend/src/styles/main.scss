@@ -199,3 +199,18 @@ $header-control: 28px;
 .el-loading-mask:not(.is-fullscreen) {
   z-index: 10;
 }
+
+// 各页面的主滚动区统一预留滚动条位置：内容变长出现滚动条时宽度不变，布局不抖。
+// 新页面的滚动容器沿用这些类名，或加进这里
+.main-content :where(
+  .file-list,
+  .task-container,
+  .task-cards,
+  .config-container,
+  .ss-content,
+  .share-card-list,
+  .settings-nav,
+  .settings-content
+) {
+  scrollbar-gutter: stable;
+}

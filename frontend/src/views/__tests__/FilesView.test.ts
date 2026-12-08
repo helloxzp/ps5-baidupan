@@ -56,6 +56,7 @@ beforeEach(() => {
 })
 
 vi.mock('@/api/file', () => ({
+  getCachedFileList: vi.fn().mockRejectedValue(new Error('没有缓存')),
   getFileList: vi.fn().mockResolvedValue({
     list: [],
     has_more: false,
@@ -796,6 +797,25 @@ describe('FilesView 目录记忆与定位', () => {
     // @ts-expect-error setup 内部状态
     expect(wrapper.vm.locatedPath).toBeNull()
 
+    wrapper.unmount()
+  })
+  it('先显示数据库缓存的列表，实时结果回来后替换', async () => {
+    const { getFileList, getCachedFileList } = await import('@/api/file')
+    let resolveFresh!: (v: any) => void
+    vi.mocked(getCachedFileList).mockResolvedValueOnce({ list: [file('/old.txt')], has_more: false, page: 1, cached_at: 1 } as any)
+    vi.mocked(getFileList).mockReturnValueOnce(new Promise((r) => { resolveFresh = r }) as any)
+    uiPrefs.rememberNetdiskPath = false
+    const wrapper = mountFilesView()
+    await flushPromises()
+    // @ts-expect-error setup 内部状态
+    expect(wrapper.vm.fileList.map((f: any) => f.path)).toEqual(['/old.txt'])
+    // @ts-expect-error setup 内部状态
+    expect(wrapper.vm.loading).toBe(false)
+
+    resolveFresh({ list: [file('/new.txt')], has_more: false, page: 1 })
+    await flushPromises()
+    // @ts-expect-error setup 内部状态
+    expect(wrapper.vm.fileList.map((f: any) => f.path)).toEqual(['/new.txt'])
     wrapper.unmount()
   })
 })

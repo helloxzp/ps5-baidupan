@@ -395,6 +395,8 @@ impl AppState {
 
         // 加载配置
         let config = AppConfig::load_or_default(crate::config::APP_CONFIG_PATH).await?;
+        crate::netdisk::client::HTTPS_DOWNLOAD
+            .store(config.server.https_download, std::sync::atomic::Ordering::Relaxed);
 
         // 分享直下临时目录按实例分命名空间（issue #162），必须在任何转存任务创建前确定
         crate::transfer::temp_cleanup::init_instance_id(std::path::Path::new("config"));

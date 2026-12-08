@@ -7,7 +7,7 @@
       <CopyDocument v-else />
     </el-icon>
     <span class="clipboard-bar__text">已{{ ops.clipboard.mode === 'move' ? '剪切' : '复制' }} {{ ops.clipboardLabel }}，进入目标文件夹后粘贴</span>
-    <el-button type="primary" size="small" :disabled="ops.readOnly" @click="ops.paste">{{ ops.readOnly ? '这里只读' : '粘贴到这里' }}</el-button>
+    <el-button type="primary" size="small" :disabled="ops.readOnly" @click="ops.paste()">{{ ops.readOnly ? '这里只读' : '粘贴到这里' }}</el-button>
     <el-button size="small" text @click="ops.clipboard = null">取消</el-button>
   </div>
 

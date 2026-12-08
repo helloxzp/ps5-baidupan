@@ -89,6 +89,13 @@ impl Chunk {
     }
 
     /// 分片大小（原始总大小）
+    /// 连接中途出错：可信（https）就记下本次进度以便续传，否则作废、下次从原偏移重下
+    fn keep_partial(&mut self, keep: bool, bytes: u64) {
+        if keep {
+            self.bytes_downloaded += bytes;
+        }
+    }
+
     pub fn size(&self) -> u64 {
         self.range.end - self.range.start
     }
@@ -145,6 +152,11 @@ impl Chunk {
                 self.bytes_downloaded = 0;
             }
         }
+
+        // 明文 http 没有完整性校验：2026-12-08 一条坏掉的 http 连接把 TCP 包头字节混进了正文，
+        // 断流后这段坏数据被当成已下载留了下来，续传后整个文件 CRC 错。http 连接中途出错时
+        // 本次收到的数据一律作废、整片重下；https 有 TLS 校验，断点续传照旧。
+        let keep_partial = url.starts_with("https://");
 
         // 🔥 分片内断点续传：从已下载偏移开始
         let effective_start = self.range.start + self.bytes_downloaded;
@@ -296,7 +308,7 @@ impl Chunk {
                                 if pending_progress > 0 {
                                     progress_callback(pending_progress);
                                 }
-                                self.bytes_downloaded += total_bytes_downloaded;
+                                self.keep_partial(keep_partial, total_bytes_downloaded);
                                 warn!(
                                     "[分片线程{}] 分片 #{} 读取数据流失败，本次已下载 {} bytes，累计 {} bytes",
                                     chunk_thread_id, self.index, total_bytes_downloaded, self.bytes_downloaded
@@ -309,7 +321,7 @@ impl Chunk {
                                 if pending_progress > 0 {
                                     progress_callback(pending_progress);
                                 }
-                                self.bytes_downloaded += total_bytes_downloaded;
+                                self.keep_partial(keep_partial, total_bytes_downloaded);
                                 warn!(
                                     "[分片线程{}] 分片 #{} 读取超时({}秒无数据)，本次已下载 {} bytes，累计 {} bytes",
                                     chunk_thread_id, self.index, read_timeout_secs, total_bytes_downloaded, self.bytes_downloaded
@@ -365,7 +377,7 @@ impl Chunk {
 
             // 🔥 校验最终字节数：流正常结束但数据不完整
             if total_bytes_downloaded < remaining {
-                self.bytes_downloaded += total_bytes_downloaded;
+                self.keep_partial(keep_partial, total_bytes_downloaded);
                 anyhow::bail!(
                     "分片 #{} 数据不完整: 期望 {} bytes，实际收到 {} bytes (差 {} bytes)",
                     self.index,

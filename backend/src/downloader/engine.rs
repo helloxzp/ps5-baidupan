@@ -1274,6 +1274,7 @@ impl DownloadEngine {
         let client = Client::builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .timeout(std::time::Duration::from_secs(600)) // 10分钟基础超时（会被请求级别的超时覆盖）
+            .dns_resolver(crate::common::dns_cache::RESOLVER.clone())
             .build()
             .expect("Failed to build HTTP client");
 
@@ -1324,6 +1325,7 @@ impl DownloadEngine {
             .pool_idle_timeout(std::time::Duration::from_secs(90)) // IdleConnTimeout: 90s
             .tcp_keepalive(std::time::Duration::from_secs(60)) // TCP Keep-Alive
             .tcp_nodelay(true) // 启用 TCP_NODELAY，减少延迟
+            .dns_resolver(crate::common::dns_cache::RESOLVER.clone())
             .redirect(reqwest::redirect::Policy::limited(10)); // 最多 10 次重定向
 
         // PS5 版一律 HTTP/1.1：HTTP/2 会把所有线程复用到每个 CDN 节点的一条 TCP

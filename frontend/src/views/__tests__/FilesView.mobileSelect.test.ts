@@ -45,6 +45,7 @@ vi.mock('@/stores/uiPrefs', () => ({
 }))
 
 vi.mock('@/api/file', () => ({
+  getCachedFileList: vi.fn().mockRejectedValue(new Error('没有缓存')),
   getFileList: vi.fn(),
   searchFiles: vi.fn().mockResolvedValue({ list: [], has_more: false }),
   formatFileSize: vi.fn((size: number) => `${size}B`),

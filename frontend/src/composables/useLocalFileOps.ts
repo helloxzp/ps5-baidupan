@@ -2,7 +2,7 @@ import { ref, reactive, computed, watch, onMounted, toValue, type MaybeRefOrGett
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteLocalFiles, isArchiveName, isPkgName, installPkg, downloadLocalFile, renameLocalFile, localFileUrl,
-  startZip, withScope, mkdirLocal, statLocal, chmodLocal, startHash, startPaste,
+  startZip, withScope, mkdirLocal, statLocal, chmodLocal, startHash, startPaste, PASTE_CONFLICT,
   type FileEntry, type StatInfo, type FileJob, type ZipLevel,
 } from '@/api/localFiles'
 import { useLocalTasksStore, jobPercent } from '@/stores/localTasks'
@@ -275,15 +275,30 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
     clipboard.value = { mode: m, items: items.map(i => ({ path: i.path, name: i.name })) }
   }
 
-  async function paste() {
+  async function paste(onConflict?: 'overwrite' | 'keep') {
     const c = clipboard.value
     if (!c) return
     try {
-      const id = await api(() => startPaste(c.items.map(i => i.path), toValue(opts.dir), c.mode))
+      const id = await api(() => startPaste(c.items.map(i => i.path), toValue(opts.dir), c.mode, onConflict))
       tasks.trackJob(id, c.mode, c.items.length === 1 ? c.items[0].name : `${c.items.length} 项`)
       if (c.mode === 'move') clipboard.value = null
     } catch (error: any) {
+      if (error.code === PASTE_CONFLICT && !onConflict) return askPasteConflict(error.message)
       ElMessage.error(error.message || '粘贴失败')
+    }
+  }
+
+  async function askPasteConflict(names: string) {
+    try {
+      await ElMessageBox.confirm(`这里已经有同名的：${names}`, '有重名', {
+        confirmButtonText: '覆盖',
+        cancelButtonText: '保留两者',
+        distinguishCancelAndClose: true,
+        type: 'warning',
+      })
+      await paste('overwrite')
+    } catch (action) {
+      if (action === 'cancel') await paste('keep') // 点了「保留两者」；关掉对话框 = 不粘贴
     }
   }
 

@@ -664,6 +664,12 @@ pub struct ServerConfig {
     /// PS5：待机休眠模式。never = 永不休眠（程序一直运行），auto = 有任务时不休眠，off = 关闭
     #[serde(default)]
     pub standby_mode: StandbyMode,
+    /// 网盘列目录用轻量接口 /api/list（默认）；关掉用标准接口 xpan/file
+    #[serde(default = "default_true")]
+    pub light_file_list: bool,
+    /// 下载链接改用 https（默认关；BaiduPCS-Go 的 enable_https 默认开）：明文 http 被中间设备改了数据也发现不了
+    #[serde(default)]
+    pub https_download: bool,
 }
 
 /// 按电源键待机后，主机要不要先停在「主处理器仍运行」的状态（见 ps5.rs）
@@ -1362,6 +1368,8 @@ impl Default for AppConfig {
                 port: 18888,
                 cors_origins: vec!["*".to_string()],
                 standby_mode: StandbyMode::Auto,
+                light_file_list: true,
+                https_download: false,
             },
             download: DownloadConfig {
                 download_dir,

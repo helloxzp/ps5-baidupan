@@ -168,6 +168,7 @@ impl NetdiskClient {
         // 注意: 不要禁用重定向 (Policy::none())，否则 Cookie Jar 可能无法正确携带 Cookie
         let mut builder = Client::builder()
             .cookie_provider(Arc::clone(&jar))
+            .dns_resolver(crate::common::dns_cache::RESOLVER.clone())
             .timeout(std::time::Duration::from_secs(60))
             // 建连超时单独设短：Windows 默认 TCP connect 超时约 21s（os error 10060），
             // 网络抖动时每个请求要白等 21s 才失败，分享同步递归列目录会被整体拖垮。
@@ -220,6 +221,7 @@ impl NetdiskClient {
     fn build_temp_client_with_proxy(&self) -> Result<Client> {
         let mut builder = Client::builder()
             .cookie_store(false)
+            .dns_resolver(crate::common::dns_cache::RESOLVER.clone())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             // 与主客户端一致：避免建连阶段干等系统级 21s 超时。
@@ -1103,6 +1105,56 @@ impl NetdiskClient {
         Ok(file_list)
     }
 
+    /// 获取文件列表（轻量接口 pan.baidu.com/api/list，返回字段比 xpan/file?web=1 少）
+    pub async fn get_file_list_light(
+        &self,
+        dir: &str,
+        page: u32,
+        page_size: u32,
+        order: &str,
+        desc: bool,
+    ) -> Result<FileListResponse> {
+        info!("获取文件列表（轻量）: dir={}, page={}, order={}, desc={}", dir, page, order, desc);
+        let order = match order {
+            "time" | "size" | "name" => order,
+            _ => "name",
+        };
+        let response = self
+            .client
+            .get("https://pan.baidu.com/api/list")
+            .query(&[
+                ("dir", dir),
+                ("order", order),
+                ("desc", if desc { "1" } else { "0" }),
+                ("clienttype", "0"),
+                ("num", &page_size.to_string()),
+                ("page", &page.to_string()),
+            ])
+            .header("Cookie", self.bduss_cookie_header())
+            .header("User-Agent", &self.mobile_user_agent)
+            .send()
+            .await;
+        let response = match response {
+            Ok(resp) => {
+                self.record_proxy_success();
+                resp
+            }
+            Err(e) => {
+                let err = anyhow::Error::from(e).context("Failed to fetch file list");
+                self.record_proxy_failure(&err);
+                return Err(err);
+            }
+        };
+        let file_list: FileListResponse = response
+            .json()
+            .await
+            .context("Failed to parse file list response")?;
+        if file_list.errno != 0 {
+            anyhow::bail!("API error {}: {}", file_list.errno, file_list.errmsg);
+        }
+        Ok(file_list)
+    }
+
     /// 搜索文件
     ///
     /// # 参数
@@ -1377,8 +1429,13 @@ impl NetdiskClient {
                     .iter()
                     .filter(|u| u["encrypt"].as_i64() == Some(0)) // 只要非加密链接
                     .filter_map(|u| u["url"].as_str())
-                    .map(|s| s.to_string())
-                    .collect::<Vec<_>>()
+                    .map(|u| if HTTPS_DOWNLOAD.load(Ordering::Relaxed) { force_https(u) } else { u.to_string() })
+                    .fold(Vec::new(), |mut v, u| {
+                        if !v.contains(&u) {
+                            v.push(u);
+                        }
+                        v
+                    })
             }
             None => {
                 error!(
@@ -6042,5 +6099,27 @@ mod transfer_preservation_tests {
         assert_eq!(r.task_errno, 132);
         let aw = r.authwidget.expect("authwidget 必须解析出来");
         assert_eq!(aw.safesign.as_deref(), Some("x"));
+    }
+}
+
+/// 设置里的「下载使用 HTTPS」，启动和保存设置时写入
+pub static HTTPS_DOWNLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+use std::sync::atomic::Ordering;
+
+/// 下载链接走 https：明文 http 的数据被中间设备改了也发现不了（2026-12-08 PPSA06537 part1
+/// CRC 错就是这样），https 被改会直接报错、换链接。连不上 https 的节点会被链接探测淘汰。
+fn force_https(url: &str) -> String {
+    match url.strip_prefix("http://") {
+        Some(rest) => format!("https://{rest}"),
+        None => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod force_https_tests {
+    #[test]
+    fn upgrades_http_only() {
+        assert_eq!(super::force_https("http://a.baidupcs.com/f?x=1"), "https://a.baidupcs.com/f?x=1");
+        assert_eq!(super::force_https("https://a.baidupcs.com/f"), "https://a.baidupcs.com/f");
     }
 }

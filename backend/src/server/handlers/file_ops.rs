@@ -256,7 +256,13 @@ pub struct PasteRequest {
     dest_dir: String,
     /// copy / move
     mode: String,
+    /// 有同名时：overwrite = 覆盖，keep = 保留两者（自动加 " (2)"）；不传且有同名就返回 PASTE_CONFLICT 让前端问
+    #[serde(default)]
+    on_conflict: Option<String>,
 }
+
+/// 粘贴的目标里已有同名，message 里是重名的名字
+const PASTE_CONFLICT: i32 = 4090;
 
 pub async fn paste(State(state): State<AppState>, Query(scope): Query<Scope>, Json(req): Json<PasteRequest>) -> Json<ApiResponse<String>> {
     let Some(dest) = resolve(&state, &req.dest_dir, scope.all).await.filter(|p| p.is_dir()) else {
@@ -290,15 +296,42 @@ pub async fn paste(State(state): State<AppState>, Query(scope): Query<Scope>, Js
     if sources.is_empty() {
         return err(400, "没有要粘贴的文件");
     }
+    let overwrite = match req.on_conflict.as_deref() {
+        Some("overwrite") => true,
+        Some("keep") => false,
+        Some(other) => return err(400, format!("未知选项: {other}")),
+        None => {
+            let names: Vec<String> = sources
+                .iter()
+                .filter(|s| crate::filesystem::ops::replace_target(s, &dest, mode == "move").is_some())
+                .filter_map(|s| s.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            if !names.is_empty() {
+                let shown = names.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+                let more = if names.len() > 5 { format!(" 等 {} 项", names.len()) } else { String::new() };
+                return err(PASTE_CONFLICT, format!("{shown}{more}"));
+            }
+            false
+        }
+    };
+    if overwrite {
+        for s in &sources {
+            if let Some(t) = crate::filesystem::ops::replace_target(s, &dest, mode == "move") {
+                if in_use(&t) {
+                    return err(409, format!("{}：{IN_USE}", t.display()));
+                }
+            }
+        }
+    }
     let title = match sources.as_slice() {
         [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         many => format!("{} 项", many.len()),
     };
-    Json(ApiResponse::success(spawn_job(mode, title, move |p| paste_all(&sources, &dest, mode == "move", p))))
+    Json(ApiResponse::success(spawn_job(mode, title, move |p| paste_all(&sources, &dest, mode == "move", overwrite, p))))
 }
 
-fn paste_all(sources: &[PathBuf], dest: &Path, moving: bool, p: &Progress) -> io::Result<String> {
-    crate::filesystem::ops::copy_or_move(sources, dest, moving, |t| p.total.store(t, Ordering::Relaxed), &|n| p.add(n))?;
+fn paste_all(sources: &[PathBuf], dest: &Path, moving: bool, overwrite: bool, p: &Progress) -> io::Result<String> {
+    crate::filesystem::ops::copy_or_move(sources, dest, moving, overwrite, |t| p.total.store(t, Ordering::Relaxed), &|n| p.add(n))?;
     Ok(dest.display().to_string())
 }
 
@@ -425,20 +458,34 @@ mod tests {
         let p = Progress::default();
 
         // 复制文件夹两次：第二次自动改名
-        paste_all(&[a.clone()], &b, false, &p).unwrap();
-        paste_all(&[a.clone()], &b, false, &p).unwrap();
+        paste_all(&[a.clone()], &b, false, false, &p).unwrap();
+        paste_all(&[a.clone()], &b, false, false, &p).unwrap();
         assert_eq!(fs::read(b.join("a/sub/y.bin")).unwrap().len(), 3000);
         assert!(b.join("a (2)/x.txt").exists());
         assert_eq!(p.done.load(Ordering::Relaxed), 2 * 3005);
 
         // 同名文件：x.txt → x (2).txt；移动后来源消失
         fs::write(b.join("x.txt"), b"old").unwrap();
-        paste_all(&[a.join("x.txt")], &b, true, &p).unwrap();
+        paste_all(&[a.join("x.txt")], &b, true, false, &p).unwrap();
         assert_eq!(fs::read(b.join("x (2).txt")).unwrap(), b"hello");
         assert!(!a.join("x.txt").exists());
 
+        // 覆盖：复制到同名文件夹，旧内容被替换；复制到自己所在的文件夹不会删掉自己
+        fs::write(b.join("a/only-old.txt"), b"x").unwrap();
+        paste_all(&[a.clone()], &b, false, true, &p).unwrap();
+        assert!(!b.join("a/only-old.txt").exists());
+        assert!(b.join("a/sub/y.bin").exists() && !b.join("a (3)").exists());
+        paste_all(&[a.join("sub")], &a, false, true, &p).unwrap();
+        assert!(a.join("sub/y.bin").exists());
+        // 覆盖 + 移动（同一块盘走改名）
+        fs::write(a.join("z.txt"), b"new").unwrap();
+        fs::write(b.join("z.txt"), b"old").unwrap();
+        paste_all(&[a.join("z.txt")], &b, true, true, &p).unwrap();
+        assert_eq!(fs::read(b.join("z.txt")).unwrap(), b"new");
+        assert!(!a.join("z.txt").exists() && !b.join("z (2).txt").exists());
+
         // 移动到原来的文件夹：不动
-        paste_all(&[a.join("sub")], &a, true, &p).unwrap();
+        paste_all(&[a.join("sub")], &a, true, false, &p).unwrap();
         assert!(a.join("sub/y.bin").exists());
 
         // 校验
@@ -449,7 +496,7 @@ mod tests {
         // 取消：任务报 Interrupted
         let p = Progress::default();
         p.cancel.store(true, Ordering::Relaxed);
-        let e = paste_all(&[a.join("sub")], &root, false, &p).unwrap_err();
+        let e = paste_all(&[a.join("sub")], &root, false, false, &p).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
         assert!(!root.join("sub").exists());
 

@@ -54,6 +54,8 @@ export interface FileListData {
   page: number
   total: number
   has_more: boolean
+  /** 来自后端缓存时的缓存时间（秒） */
+  cached_at?: number
 }
 
 export interface DownloadUrlData {
@@ -92,6 +94,22 @@ export async function getFileList(
     throw new Error(response.data.message || '获取文件列表失败')
   }
 
+  return response.data.data
+}
+
+/** 后端缓存的上次第一页列表（不请求百度）；没有缓存时抛错 */
+export async function getCachedFileList(
+    dir: string,
+    pageSize: number,
+    order: FileSortOrder,
+    desc: boolean
+): Promise<FileListData> {
+  const response = await apiClient.get<ApiResponse<FileListData>>('/files', {
+    params: { dir, page: 1, page_size: pageSize, order, desc, cached: true }
+  })
+  if (response.data.code !== 0 || !response.data.data) {
+    throw new Error(response.data.message || '没有缓存')
+  }
   return response.data.data
 }
 
