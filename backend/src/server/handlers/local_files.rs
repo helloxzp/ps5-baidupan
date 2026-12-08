@@ -353,14 +353,14 @@ pub async fn upload_local_file(
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     Json(ApiResponse::error(409, format!("已存在同名文件: {name}")))
                 } else {
-                    Json(ApiResponse::error(500, format!("保存失败: {e}")))
+                    Json(ApiResponse::error(500, format!("保存失败: {}", crate::common::zh_err(&e))))
                 }
             }
         },
         Err(e) => {
             error!("上传失败 {}: {}", target.display(), e);
             let _ = crate::filesystem::delete::delete_file(&temp);
-            Json(ApiResponse::error(500, format!("上传失败: {e}")))
+            Json(ApiResponse::error(500, format!("上传失败: {}", crate::common::zh_err(&e))))
         }
     }
 }
@@ -399,7 +399,7 @@ pub async fn rename_local_file(
             info!("重命名: {} -> {}", path.display(), target.display());
             Json(ApiResponse::success(target.display().to_string()))
         }
-        Err(e) => Json(ApiResponse::error(500, format!("重命名失败: {e}"))),
+        Err(e) => Json(ApiResponse::error(500, format!("重命名失败: {}", crate::common::zh_err(&e)))),
     }
 }
 

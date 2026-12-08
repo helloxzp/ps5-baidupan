@@ -43,7 +43,7 @@ pub async fn mkdir(State(state): State<AppState>, Query(scope): Query<Scope>, Js
     match crate::filesystem::ops::mkdir(&dir, name) {
         Ok(target) => Json(ApiResponse::success(target.display().to_string())),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => err(409, format!("已存在同名文件: {name}")),
-        Err(e) => err(500, format!("新建文件夹失败: {e}")),
+        Err(e) => err(500, format!("新建文件夹失败: {}", crate::common::zh_err(&e))),
     }
 }
 
@@ -66,7 +66,7 @@ pub async fn stat(
     .await;
     match result {
         Ok(Ok(info)) => Json(ApiResponse::success(info)),
-        Ok(Err(e)) => err(500, format!("读取属性失败: {e}")),
+        Ok(Err(e)) => err(500, format!("读取属性失败: {}", crate::common::zh_err(&e))),
         Err(e) => err(500, e.to_string()),
     }
 }
@@ -95,7 +95,7 @@ pub async fn chmod(State(state): State<AppState>, Query(scope): Query<Scope>, Js
     .await;
     match result {
         Ok(Ok(n)) => Json(ApiResponse::success(format!("已修改 {n} 项"))),
-        Ok(Err(e)) => err(500, format!("修改权限失败: {e}")),
+        Ok(Err(e)) => err(500, format!("修改权限失败: {}", crate::common::zh_err(&e))),
         Err(e) => err(500, e.to_string()),
     }
 }
@@ -169,7 +169,7 @@ fn spawn_job(kind: &'static str, title: String, work: impl FnOnce(&Progress) -> 
             Err(e) => {
                 tracing::warn!("文件操作失败: {}: {}", job.title, e);
                 job.status = "failed";
-                job.error = Some(e.to_string());
+                job.error = Some(crate::common::zh_err(&e));
             }
         }
     });

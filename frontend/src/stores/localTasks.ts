@@ -29,7 +29,7 @@ export function stageText(stage: string): string {
   return ({
     transferring: '传输中', downloading: '下载中', installing: '安装中', copying: '复制中',
     queued: '排队中', preparing: '准备中', paused: '已暂停', playable: '可以游玩', completed: '已完成',
-  } as Record<string, string>)[stage] ?? stage
+  } as Record<string, string>)[stage.toLowerCase()] ?? (stage ? '安装中' : '') // 主机报的其他英文阶段统一算安装中
 }
 
 export function jobPercent(j: { status: string; done_bytes: number; total_bytes: number } | null | undefined): number {

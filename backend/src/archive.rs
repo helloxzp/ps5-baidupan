@@ -75,7 +75,7 @@ impl Error {
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
-        Error::Other(e.to_string())
+        Error::Other(crate::common::zh_err(&e))
     }
 }
 
@@ -386,7 +386,8 @@ fn extract_zip(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
             Error::PasswordRequired
         }
         zip::result::ZipError::InvalidPassword => Error::WrongPassword,
-        e => Error::Other(format!("zip: {e}")),
+        zip::result::ZipError::Io(e) => e.into(),
+        e => Error::Other(format!("zip 压缩包损坏或格式不支持（{e}）")),
     };
     let mut z = zip::ZipArchive::new(SeekBuf::new(File::open(path)?)).map_err(zip_err)?;
     let mut total = 0;
@@ -466,7 +467,7 @@ fn extract_7z(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) ->
     let sz_err = |e: sevenz_rust2::Error| match e {
         sevenz_rust2::Error::PasswordRequired => Error::PasswordRequired,
         sevenz_rust2::Error::MaybeBadPassword(_) => Error::WrongPassword,
-        e => Error::Other(format!("7z: {e}")),
+        e => Error::Other(format!("7z 压缩包损坏或格式不支持（{e}）")),
     };
     let pw = password.map(sevenz_rust2::Password::new).unwrap_or_else(sevenz_rust2::Password::empty);
     let mut reader = sevenz_rust2::ArchiveReader::new(Volumes::open(path)?, pw).map_err(sz_err)?;
@@ -574,7 +575,13 @@ fn extract_rar(path: &Path, dest: &Path, password: Option<&str>, p: &Progress) -
         // RAR4 没有密码校验，密码错时表现为数据校验失败
         Code::BadData if password.is_some() => Error::WrongPassword,
         Code::EOpen => Error::Other("rar: 打不开压缩包或后续分卷（分卷不全？）".into()),
-        _ => Error::Other(format!("rar: {e}")),
+        Code::BadData => Error::Other("rar 数据校验出错，压缩包可能下载时坏了，可以先验证完整性".into()),
+        Code::BadArchive | Code::UnknownFormat => Error::Other("不是有效的 rar 压缩包，或者已经损坏".into()),
+        Code::NoMemory | Code::LargeDict => Error::Other("内存不够，解不了这个 rar".into()),
+        Code::ECreate => Error::Other("rar: 创建文件失败（文件名不合法或没有权限？）".into()),
+        Code::EWrite => Error::Other("rar: 写入失败（磁盘满了？）".into()),
+        Code::ERead => Error::Other("rar: 读取失败（磁盘出错？）".into()),
+        _ => Error::Other(format!("rar 解压出错（{e}）")),
     };
     let open = || match password {
         Some(pw) => unrar_ng::Archive::with_password(path, pw),

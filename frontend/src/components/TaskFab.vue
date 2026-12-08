@@ -124,7 +124,7 @@
                 <div class="task-bar"><span :style="{ width: `${jobPercent(j)}%` }" /></div>
               </div>
               <div class="task-row__sub">
-                <span class="task-row__subtext">{{ [[stageText(j.stage), local.speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ')].filter(Boolean).join(' · ') }}</span>
+                <span class="task-row__subtext">{{ [stageText(j.stage), local.speedText(j.id, j.done_bytes, j.total_bytes)].filter(Boolean).join(' · ') }}</span>
                 <span class="task-row__pct">{{ jobPercent(j) }}%</span>
               </div>
             </div>
