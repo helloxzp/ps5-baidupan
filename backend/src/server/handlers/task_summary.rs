@@ -32,6 +32,22 @@ enum UnitState {
     Failed,
 }
 
+/// 任务面板的列表上限：只列未结束的任务，再多就去管理页看
+const ITEMS_LIMIT: usize = 50;
+
+/// 未结束任务的简要信息（右下角任务面板逐个显示、单独暂停 / 继续用）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SummaryItem {
+    pub id: String,
+    /// file / folder / upload：决定暂停接口
+    pub kind: &'static str,
+    pub name: String,
+    pub paused: bool,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    pub speed: u64,
+}
+
 /// 列表里的一行：单文件任务或一个文件夹任务
 #[derive(Debug, Clone)]
 struct SummaryUnit {
@@ -43,6 +59,8 @@ struct SummaryUnit {
     paused: bool,
     /// 文件夹正在扫描，总量还会增长（暂停中的文件夹不算）
     scanning: bool,
+    /// (id, kind, name)；只在历史库里的任务没有
+    ident: Option<(String, &'static str, String)>,
 }
 
 impl SummaryUnit {
@@ -55,8 +73,13 @@ impl SummaryUnit {
             speed: 0,
             paused: false,
             scanning: false,
+            ident: None,
         }
     }
+}
+
+fn base_name(path: &str) -> String {
+    path.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
 /// 单个方向（上传或下载）的进度摘要
@@ -80,6 +103,8 @@ pub struct TransferSummary {
     pub speed: u64,
     /// 是否有文件夹正在扫描（总量不确定）
     pub scanning: bool,
+    /// 未结束的任务（最多 ITEMS_LIMIT 个）
+    pub items: Vec<SummaryItem>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -103,6 +128,17 @@ fn aggregate(units: &[SummaryUnit]) -> TransferSummary {
                 s.scanning |= u.scanning;
                 s.total_bytes += u.bytes_total;
                 s.done_bytes += u.bytes_done.min(u.bytes_total);
+                if let Some((id, kind, name)) = u.ident.clone().filter(|_| s.items.len() < ITEMS_LIMIT) {
+                    s.items.push(SummaryItem {
+                        id,
+                        kind,
+                        name,
+                        paused: u.paused,
+                        total_bytes: u.bytes_total,
+                        done_bytes: u.bytes_done.min(u.bytes_total),
+                        speed: u.speed,
+                    });
+                }
             }
         }
     }
@@ -122,6 +158,7 @@ fn download_task_unit(t: &DownloadTask) -> SummaryUnit {
         speed: if t.status == TaskStatus::Downloading { t.speed } else { 0 },
         paused: t.status == TaskStatus::Paused,
         scanning: false,
+        ident: Some((t.id.clone(), "file", base_name(&t.remote_path))),
     }
 }
 
@@ -142,6 +179,7 @@ fn folder_unit(f: &FolderDownload, speed: u64) -> Option<SummaryUnit> {
         paused: f.status == FolderStatus::Paused,
         // 扫描中途暂停的文件夹 scan_completed 仍为 false，不能据此判断，只看状态
         scanning: f.status == FolderStatus::Scanning,
+        ident: Some((f.id.clone(), "folder", f.name.clone())),
     })
 }
 
@@ -170,6 +208,7 @@ fn upload_task_unit(t: &UploadTask) -> SummaryUnit {
         speed: if t.status == UploadTaskStatus::Uploading { t.speed } else { 0 },
         paused: t.status == UploadTaskStatus::Paused,
         scanning: false,
+        ident: Some((t.id.clone(), "upload", base_name(&t.local_path.to_string_lossy()))),
     }
 }
 
@@ -304,6 +343,7 @@ mod tests {
             speed: 0,
             paused: false,
             scanning: false,
+            ident: None,
         }
     }
 
@@ -388,6 +428,25 @@ mod tests {
         assert_eq!(history_folder_unit("completed").unwrap().state, UnitState::Completed);
         assert_eq!(history_folder_unit("failed").unwrap().state, UnitState::Failed);
         assert!(history_folder_unit("cancelled").is_none());
+    }
+
+    #[test]
+    fn test_items_list_only_unfinished_capped() {
+        let mut units: Vec<_> = (0..ITEMS_LIMIT + 5)
+            .map(|i| {
+                let mut u = unit(UnitState::Running, (100, 10));
+                u.ident = Some((format!("t{i}"), "file", format!("f{i}")));
+                u
+            })
+            .collect();
+        let mut done = unit(UnitState::Completed, (10, 10));
+        done.ident = Some(("done".into(), "file", "done".into()));
+        units.insert(0, done);
+
+        let s = aggregate(&units);
+        assert_eq!(s.items.len(), ITEMS_LIMIT);
+        assert_eq!(s.items[0].id, "t0");
+        assert_eq!(base_name("/a/b/c.zip"), "c.zip");
     }
 
     #[test]
