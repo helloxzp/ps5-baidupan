@@ -140,7 +140,7 @@
       <el-button
           v-if="/\.(rar|zip)$/i.test(ops.extractForm.path)"
           class="verify-btn"
-          @click="ops.openHash({ path: ops.extractForm.path, name: baseName(ops.extractForm.path) }, 'verify')"
+          @click="ops.extractForm.visible = false; ops.openHash({ path: ops.extractForm.path, name: baseName(ops.extractForm.path) }, 'verify')"
       >验证完整性</el-button>
       <el-button @click="ops.extractForm.visible = false">取消</el-button>
       <el-button type="primary" :disabled="!ops.extractForm.dir.trim() || !ops.extractForm.folder.trim()" @click="ops.submitExtract">开始解压</el-button>
