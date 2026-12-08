@@ -57,8 +57,10 @@ pub const HOME: &str = "/data/baidu-ps5";
 pub const VERSION: &str = match option_env!("BAIDU_PS5_VERSION") { Some(v) => v, None => "dev" };
 pub const BUILD: &str = match option_env!("BAIDU_PS5_BUILD") { Some(v) => v, None => "unknown" };
 
+/// The kernel's classic notification pops up on the left of the screen (as ps5upload's do);
+/// the JSON toast of sceNotificationSend only lands in the notification list.
 fn toast(title: &str, body: &str) {
-    let _ = ::ps5::Toast::new(title).sub(body).send();
+    let _ = ::ps5::notify::simple(&format!("{title}\n{body}"));
 }
 
 /// Runs first in main: moves into HOME and makes panics visible, since a
