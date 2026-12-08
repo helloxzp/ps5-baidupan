@@ -30,12 +30,24 @@
 
         <el-menu-item index="/downloads">
           <el-icon><Download /></el-icon>
-          <template #title>下载管理</template>
+          <span v-if="isCollapse && downloadIndicator" class="menu-icon-badge" :class="{ 'has-failed': downloadIndicator.failed > 0 }">
+            {{ formatBadge(downloadIndicator.remaining) }}
+          </span>
+          <template #title>
+            <span>下载管理</span>
+            <MenuTransferProgress v-if="!isCollapse" :indicator="downloadIndicator" mode="sidebar" />
+          </template>
         </el-menu-item>
 
         <el-menu-item index="/uploads">
           <el-icon><Upload /></el-icon>
-          <template #title>上传管理</template>
+          <span v-if="isCollapse && uploadIndicator" class="menu-icon-badge" :class="{ 'has-failed': uploadIndicator.failed > 0 }">
+            {{ formatBadge(uploadIndicator.remaining) }}
+          </span>
+          <template #title>
+            <span>上传管理</span>
+            <MenuTransferProgress v-if="!isCollapse" :indicator="uploadIndicator" mode="sidebar" />
+          </template>
         </el-menu-item>
 
         <el-menu-item index="/transfers">
@@ -116,11 +128,13 @@
           <el-menu-item index="/downloads">
             <el-icon><Download /></el-icon>
             <span>下载管理</span>
+            <MenuTransferProgress :indicator="downloadIndicator" mode="drawer" />
           </el-menu-item>
 
           <el-menu-item index="/uploads">
             <el-icon><Upload /></el-icon>
             <span>上传管理</span>
+            <MenuTransferProgress :indicator="uploadIndicator" mode="drawer" />
           </el-menu-item>
 
           <el-menu-item index="/transfers">
@@ -236,6 +250,13 @@
           <el-icon :size="22">
             <component :is="item.icon" />
           </el-icon>
+          <span
+              v-if="tabbarIndicator(item.path)"
+              class="tabbar-badge"
+              :class="{ 'has-failed': tabbarIndicator(item.path)!.failed > 0 }"
+          >
+            {{ formatBadge(tabbarIndicator(item.path)!.remaining) }}
+          </span>
         </span>
         <span class="tabbar-label">{{ item.label }}</span>
       </div>
@@ -252,6 +273,7 @@
 <script setup lang="ts">
 import { APP_VERSION_LABEL, APP_BUILD } from '@/utils/version'
 import { ref, computed, watch, markRaw, onMounted, onUnmounted } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -260,9 +282,10 @@ import { useIsMobile } from '@/utils/responsive'
 import UserProfileDialog from '@/components/UserProfileDialog.vue'
 import AccountSwitcher from '@/components/AccountSwitcher.vue'
 import AccountQuickBar from '@/components/AccountQuickBar.vue'
+import MenuTransferProgress from '@/components/MenuTransferProgress.vue'
 import TaskFab from '@/components/TaskFab.vue'
 import VipAvatar from '@/components/VipAvatar.vue'
-import { useTaskSummaryStore } from '@/stores/taskSummary'
+import { useTaskSummaryStore, type TransferIndicator } from '@/stores/taskSummary'
 import { useUiPrefsStore } from '@/stores/uiPrefs'
 import {
   FolderOpened,
@@ -287,14 +310,25 @@ const router = useRouter()
 const authStore = useAuthStore()
 const webAuthStore = useWebAuthStore()
 const taskSummaryStore = useTaskSummaryStore()
+const { downloadIndicator, uploadIndicator } = storeToRefs(taskSummaryStore)
 
 const uiPrefsStore = useUiPrefsStore()
 
-// 网盘上传/下载汇总（右下角任务按钮用）：布局挂载期间持续轮询
+// 菜单上的上传/下载进度：布局挂载期间持续轮询
 onMounted(() => taskSummaryStore.start())
 // 界面偏好（快捷切换条、网盘目录记忆等）依赖后端配置
 onMounted(() => uiPrefsStore.ensureLoaded())
 onUnmounted(() => taskSummaryStore.stop())
+
+function tabbarIndicator(path: string): TransferIndicator | null {
+  if (path === '/downloads') return downloadIndicator.value
+  if (path === '/uploads') return uploadIndicator.value
+  return null
+}
+
+function formatBadge(n: number): string {
+  return n > 99 ? '99+' : String(n)
+}
 
 // 响应式检测
 const isMobile = useIsMobile()
@@ -478,6 +512,7 @@ watch(
     background: transparent;
 
     :deep(.el-menu-item) {
+      position: relative; // 承载底部进度条 / 折叠态角标
       color: rgba(255, 255, 255, 0.7);
       // 背景不做渐变：切换菜单时上一个选中项的蓝底要 0.3s 才褪完，中途会再闪回一下蓝色
       transition: color var(--el-transition-duration);
@@ -619,6 +654,7 @@ watch(
     background: transparent;
 
     :deep(.el-menu-item) {
+      position: relative; // 承载底部进度条
       height: 56px;
       line-height: 56px;
       color: rgba(255, 255, 255, 0.7);
@@ -741,6 +777,42 @@ watch(
       display: inline-flex;
     }
   }
+}
+
+// 上传/下载未完成数角标（折叠侧边栏图标 / 移动端底部导航图标）
+.menu-icon-badge,
+.tabbar-badge {
+  position: absolute;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #409eff;
+  color: white;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+  pointer-events: none;
+
+  &.has-failed {
+    background: #f56c6c;
+  }
+}
+
+.menu-icon-badge {
+  top: 8px;
+  left: 34px;
+  // 蓝色选中背景上用描边区分
+  box-shadow: 0 0 0 1.5px #304156;
+}
+
+.tabbar-badge {
+  top: -6px;
+  left: 14px;
+  box-shadow: 0 0 0 1.5px white;
 }
 
 // 移动端内容区高度：视口 - 顶部栏 60px - fixed 底部导航栏 56px - 安全区

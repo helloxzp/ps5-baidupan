@@ -12,6 +12,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { getTasksSummary, type TransferSummary } from '@/api/taskSummary'
+import { useLocalTasksStore, type TaskRecord } from '@/stores/localTasks'
 
 const ACTIVE_INTERVAL_MS = 3000
 const IDLE_INTERVAL_MS = 6000
@@ -47,6 +48,26 @@ export function toIndicator(s: TransferSummary | undefined): TransferIndicator |
   }
 }
 
+/**
+ * 两次轮询之间从「未结束」列表里消失的任务 → 记录。
+ * 摘要只有计数没有每个任务的终态，按「已完成数 / 失败数」各涨了多少分给消失的任务；
+ * 两个都没涨的是被用户删掉的，不记。
+ * ponytail: 同一轮里有完成也有失败时分配可能张冠李戴，要精确就让后端带上最近结束的任务
+ */
+export function finishedRecords(prev: TransferSummary | undefined, next: TransferSummary, verb: string): Omit<TaskRecord, 'at'>[] {
+  if (!prev) return []
+  const still = new Set((next.items ?? []).map(i => i.id))
+  let done = Math.max(0, next.completed - prev.completed)
+  let failed = Math.max(0, next.failed - prev.failed)
+  const out: Omit<TaskRecord, 'at'>[] = []
+  for (const it of prev.items ?? []) {
+    if (still.has(it.id)) continue
+    const status = done > 0 ? (done--, 'done' as const) : failed > 0 ? (failed--, 'failed' as const) : null
+    if (status) out.push({ id: `net-${it.id}`, verb, name: it.name, status })
+  }
+  return out
+}
+
 export const useTaskSummaryStore = defineStore('taskSummary', () => {
   const download = ref<TransferSummary>()
   const upload = ref<TransferSummary>()
@@ -62,6 +83,11 @@ export const useTaskSummaryStore = defineStore('taskSummary', () => {
   async function refresh(): Promise<void> {
     try {
       const summary = await getTasksSummary()
+      const local = useLocalTasksStore()
+      for (const r of [
+        ...finishedRecords(download.value, summary.download, '下载'),
+        ...finishedRecords(upload.value, summary.upload, '网盘上传'),
+      ]) local.record(r.id, r.verb, r.name, r.status)
       download.value = summary.download
       upload.value = summary.upload
     } catch {

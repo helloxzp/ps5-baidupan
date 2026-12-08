@@ -18,6 +18,9 @@ import { formatETA } from '@/utils/backupStatus'
 
 export interface UploadItem { id: number; name: string; size: number; loaded: number; done: boolean; error: string }
 
+/** 结束的本地任务记录（任务面板「已完成」里看），存在浏览器里 */
+export interface TaskRecord { id: string; verb: string; name: string; status: 'done' | 'failed' | 'cancelled'; error?: string; at: number }
+
 export const JOB_VERB: Record<string, string> = { copy: '复制', move: '移动', zip: '压缩' }
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p
@@ -72,6 +75,16 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
   const DISMISSED_KEY = 'localFiles.dismissedTasks'
   const dismissed = reactive(new Set<string>(JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]')))
   watch(dismissed, () => localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissed])))
+
+  // 任务记录：最新的在前，最多留 200 条
+  const HISTORY_KEY = 'tasks.history'
+  const history = ref<TaskRecord[]>(JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'))
+  watch(history, v => localStorage.setItem(HISTORY_KEY, JSON.stringify(v)), { deep: true })
+  function record(id: string, verb: string, name: string, status: TaskRecord['status'], error?: string | null) {
+    if (history.value.some(h => h.id === id)) return
+    history.value = [{ id, verb, name, status, error: error || undefined, at: Math.floor(Date.now() / 1000) }, ...history.value].slice(0, 200)
+  }
+  const clearHistory = () => { history.value = [] }
 
   // ===== 解压：压缩包路径 → 进行中的任务 =====
   const extracting = reactive<Record<string, ArchiveJob>>({})
@@ -130,6 +143,8 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
 
   async function finishExtract(path: string, job: ArchiveJob) {
     const name = baseName(path)
+    const needPassword = job.error_code === 'password_required' || job.error_code === 'wrong_password'
+    if (!needPassword) record(`ex${job.id}`, '解压', name, job.status === 'done' ? 'done' : job.status === 'cancelled' ? 'cancelled' : 'failed', job.error)
     if (job.status === 'done') {
       ElMessage.success(`已解压到 ${job.dest?.split(/[\\/]/).pop()}`)
       finishedExtracts.value.push(job)
@@ -137,7 +152,7 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
       touched()
     } else if (job.status === 'cancelled') {
       ElMessage.info('已取消解压')
-    } else if (job.error_code === 'password_required' || job.error_code === 'wrong_password') {
+    } else if (needPassword) {
       try {
         const { value } = await ElMessageBox.prompt(
             job.error_code === 'wrong_password' ? '密码错误，请重新输入' : '这个压缩包需要密码',
@@ -193,6 +208,7 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
     delete speeds[j.id]
     if (j.kind in JOB_VERB) {
       const verb = JOB_VERB[j.kind]
+      record(`op${j.id}`, verb, j.title, j.status === 'done' ? 'done' : j.status === 'cancelled' ? 'cancelled' : 'failed', j.error)
       if (j.status === 'done') ElMessage.success(`${verb}完成`)
       else if (j.status === 'cancelled') ElMessage.info(`已取消${verb}，没完成的部分已清理`)
       touched()
@@ -216,7 +232,10 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
     }
     for (const j of installJobs.value) {
       if (j.status === 'running') sampleSpeed(j)
-      else delete speeds[j.id]
+      else {
+        delete speeds[j.id]
+        if (j.status === 'done' || j.status === 'failed') record(`in${j.id}`, '安装', j.name, j.status, j.error)
+      }
       // 装好的显示 3 秒「完成」后自己消失，不用再点
       if (j.status === 'done' && !dismissed.has(j.id)) setTimeout(() => dismissed.add(j.id), 3000)
     }
@@ -233,6 +252,7 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
 
   // ===== 上传（浏览器 → 主机），一次传一个 =====
   const uploads = ref<UploadItem[]>([])
+  const uploadAborts = new Map<number, AbortController>()
   let uploadSeq = 0
   let uploadChain = Promise.resolve()
 
@@ -240,25 +260,44 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
     for (const file of files) {
       const item = reactive<UploadItem>({ id: ++uploadSeq, name: file.name, size: file.size, loaded: 0, done: false, error: '' })
       uploads.value.push(item)
+      const abort = new AbortController()
+      uploadAborts.set(item.id, abort)
       uploadChain = uploadChain.then(async () => {
+        if (abort.signal.aborted) return // 排队时就取消了
         try {
           await withScope(scopeAll, () => uploadLocalFile(dir, file, loaded => {
             item.loaded = loaded
             sampleSpeed({ id: `up${item.id}`, done_bytes: loaded })
-          }))
+          }, abort.signal))
           item.loaded = item.size
           item.done = true
+          record(`up${item.id}-${Date.now()}`, '上传', item.name, 'done')
           touched()
           // 成功的几秒后从列表里消失，失败的留着看原因
           setTimeout(() => { uploads.value = uploads.value.filter(u => u !== item) }, 3000)
         } catch (error: any) {
-          item.error = error.message || '上传失败'
+          if (!abort.signal.aborted) {
+            item.error = error.message || '上传失败'
+            record(`up${item.id}-${Date.now()}`, '上传', item.name, 'failed', item.error)
+          }
+        } finally {
+          uploadAborts.delete(item.id)
         }
       })
     }
   }
 
   const dropUpload = (item: UploadItem) => { uploads.value = uploads.value.filter(x => x !== item) }
+
+  /** 取消上传（正在传的断开，排队的不再传），从列表移走 */
+  function cancelUpload(item: UploadItem) {
+    uploadAborts.get(item.id)?.abort()
+    uploadAborts.delete(item.id)
+    delete speeds[`up${item.id}`]
+    dropUpload(item)
+    record(`up${item.id}-${Date.now()}`, '上传', item.name, 'cancelled')
+    ElMessage.info(`已取消上传 ${item.name}`)
+  }
 
   // ===== 汇总 =====
   const taskCount = computed(() => uploads.value.length + pasteJobs.value.length + extractJobs.value.length + shownInstalls.value.length)
@@ -291,11 +330,11 @@ export const useLocalTasksStore = defineStore('localTasks', () => {
   }
 
   return {
-    changed, dismissed, speedText,
+    changed, dismissed, speedText, history, clearHistory, record,
     extracting, extractJobs, extract, cancelExtract, dropFinished,
     opJobs, pasteJobs, trackJob, cancelJob,
     installJobs, shownInstalls, watchInstalls,
-    uploads, upload, dropUpload,
+    uploads, upload, dropUpload, cancelUpload,
     taskCount, runningCount, start,
   }
 })

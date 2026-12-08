@@ -169,11 +169,13 @@ export async function uploadLocalFile(
     dir: string,
     file: File,
     onProgress: (loaded: number) => void,
+    signal?: AbortSignal,
 ): Promise<void> {
     const response = await apiClient.put<ApiResponse<string>>('/local-files/upload', file, {
         params: { dir, name: file.name },
         headers: { 'Content-Type': 'application/octet-stream' },
         timeout: 0,
+        signal, // 中途取消：连接断开，后端删掉写了一半的 .uploading
         onUploadProgress: (e) => onProgress(e.loaded),
     })
     if (response.data.code !== 0) {
