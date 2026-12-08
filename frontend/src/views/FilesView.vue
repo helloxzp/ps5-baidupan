@@ -2646,7 +2646,7 @@ export {Back, Folder, Document, Refresh, HomeFilled, Upload, ArrowDown, FolderAd
 
 .file-list {
   flex: 1;
-  padding: 12px 20px 20px; // 表头离工具栏近一些
+  padding: 4px 20px 20px; // 表头紧贴工具栏
   overflow: auto;
 }
 

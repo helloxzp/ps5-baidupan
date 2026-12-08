@@ -730,7 +730,7 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
 
 .file-list {
   flex: 1;
-  padding: 12px 20px 20px; // 表头离工具栏近一些
+  padding: 4px 20px 20px; // 表头紧贴工具栏
   overflow: auto;
   scrollbar-gutter: stable; // 预留滚动条位置：内容变长出现滚动条时表格宽度不变，表头不抖
 }

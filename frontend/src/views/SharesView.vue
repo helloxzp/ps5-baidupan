@@ -870,7 +870,7 @@ onBeforeUnmount(() => {
   }
 
   > .page-header + * {
-    margin-top: 12px; // 表头离工具栏近一些
+    margin-top: 4px; // 表头紧贴工具栏
   }
 
   &.is-mobile {
