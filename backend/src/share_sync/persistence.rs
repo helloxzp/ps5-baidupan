@@ -103,6 +103,7 @@ impl ShareSyncPersistence {
              PRAGMA busy_timeout=5000;
              PRAGMA foreign_keys=ON;",
         )?;
+        conn.execute_batch(crate::persistence::SQLITE_CACHE_PRAGMA)?;
         let mgr = Self {
             conn: std::sync::Mutex::new(conn),
             db_path: db_path.to_path_buf(),

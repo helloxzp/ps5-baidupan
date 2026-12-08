@@ -42,6 +42,7 @@ impl HistoryDbManager {
         }
 
         let conn = Connection::open(db_path)?;
+        conn.execute_batch(crate::persistence::SQLITE_CACHE_PRAGMA)?;
         let manager = Self {
             conn: Mutex::new(conn),
         };

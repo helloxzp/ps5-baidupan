@@ -27,6 +27,7 @@ impl SyncStateManager {
 
         // 启用 WAL 模式
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+        conn.execute_batch(crate::persistence::SQLITE_CACHE_PRAGMA)?;
 
         // 创建 sync_state 表
         conn.execute_batch(

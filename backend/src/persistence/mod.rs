@@ -117,3 +117,7 @@ pub use backup::{
     create_pre_migration_backup, ensure_backup_version_recorded, needs_pre_migration_backup,
     PreMigrationBackup,
 };
+
+/// 每个 SQLite 连接的页缓存上限 256 KB（默认约 2 MB）。缓存用到多大就一直占着，
+/// 这里几个库数据都不大，256 KB 足够，PS5 上能少占几 MB
+pub const SQLITE_CACHE_PRAGMA: &str = "PRAGMA cache_size=-256;";

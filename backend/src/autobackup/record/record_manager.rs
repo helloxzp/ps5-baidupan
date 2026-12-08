@@ -40,9 +40,13 @@ impl BackupRecordManager {
             std::fs::create_dir_all(parent)?;
         }
 
-        let manager = SqliteConnectionManager::file(db_path);
+        let manager = SqliteConnectionManager::file(db_path)
+            .with_init(|c| c.execute_batch(crate::persistence::SQLITE_CACHE_PRAGMA));
+        // 每个连接各有一份页缓存和库结构。r2d2 默认启动就把 max_size 个连接全建好；
+        // 这里平时只留 1 个，忙时按需建，闲置 10 分钟（idle_timeout 默认值）后关掉
         let pool = Pool::builder()
             .max_size(10)
+            .min_idle(Some(1))
             .build(manager)?;
 
         let record_manager = Self {

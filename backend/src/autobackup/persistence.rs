@@ -60,6 +60,7 @@ impl BackupPersistenceManager {
              PRAGMA synchronous=NORMAL;
              PRAGMA busy_timeout=5000;"
         )?;
+        conn.execute_batch(crate::persistence::SQLITE_CACHE_PRAGMA)?;
 
         let manager = Self {
             conn: Mutex::new(conn),
