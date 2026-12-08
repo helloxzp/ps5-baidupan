@@ -4364,7 +4364,7 @@ impl TransferManager {
 
     /// 把已到终态的分享同步内部转存任务移出内存
     ///
-    /// 只移出内存：完成的已归档到历史库，不删持久化、不发删除事件（前端看不到内部任务）。
+    /// 完成的已归档到历史库，只移出内存；失败的连持久化记录一起删。不发删除事件（前端看不到内部任务）。
     /// 逐个复查状态，候选收集之后状态若有变化不会误删。
     pub async fn evict_finished_internal_tasks(&self, task_ids: &[String]) -> usize {
         let mut removed = 0usize;
@@ -4373,14 +4373,27 @@ impl TransferManager {
             let Some(task_arc) = task_arc else {
                 continue;
             };
-            let evictable = {
+            let (evictable, failed) = {
                 let task = task_arc.read().await;
-                task.is_internal && task.status.is_terminal()
+                (
+                    task.is_internal && task.status.is_terminal(),
+                    matches!(task.status, TransferStatus::TransferFailed | TransferStatus::DownloadFailed),
+                )
             };
             if evictable {
                 if let Some((_, info)) = self.tasks.remove(id) {
                     info.cancellation_token.cancel();
                     removed += 1;
+                }
+                // 失败的没有归档，持久化里的记录（内存条目 + .meta）移出内存后就没人再删了，
+                // 这里一起清掉；成功的已归档到历史库，不动
+                if failed {
+                    let pm = self.persistence_manager.lock().await.clone();
+                    if let Some(pm) = pm {
+                        if let Err(e) = pm.lock().await.on_task_deleted(id) {
+                            warn!("清理失败的内部转存任务持久化记录失败: {}: {}", id, e);
+                        }
+                    }
                 }
             }
         }

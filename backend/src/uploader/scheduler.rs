@@ -222,6 +222,9 @@ pub struct UploadTaskScheduleInfo {
     // 🔥 Manager 任务列表引用（用于任务完成时立即清理，避免内存泄漏）
     /// UploadManager.tasks 的引用，任务完成后从中移除
     pub manager_tasks: Option<Arc<dashmap::DashMap<String, crate::uploader::UploadTaskInfo>>>,
+    /// UploadManager 的去重索引：任务完成时一并删掉条目（不删的话每个传完的文件都留一对，
+    /// 同一文件夹再传一次还会被当成「已有任务」全部跳过）
+    pub manager_dedup: Option<Arc<crate::uploader::manager::DedupIndex>>,
 }
 
 impl UploadTaskScheduleInfo {
@@ -786,6 +789,9 @@ impl UploadChunkScheduler {
                                                     manager_tasks.remove(task_id);
                                                     debug!("上传任务 {} 已从 UploadManager.tasks 中移除", task_id);
                                                 }
+                                                if let Some(ref dedup) = task_info.manager_dedup {
+                                                    dedup.remove(task_id);
+                                                }
 
                                                 // 标记任务完成
                                                 let (group_id, encrypted_temp_path, is_backup) = {
@@ -1244,6 +1250,9 @@ impl UploadChunkScheduler {
                                             "上传任务 {} 已从 UploadManager.tasks 中移除",
                                             task_id
                                         );
+                                    }
+                                    if let Some(ref dedup) = task_info.manager_dedup {
+                                        dedup.remove(&task_id);
                                     }
 
                                     // 标记完成并获取信息

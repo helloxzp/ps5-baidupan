@@ -72,6 +72,24 @@ pub struct RestoredChunkInfo {
     pub chunk_md5s: Vec<Option<String>>,
 }
 
+/// 文件夹上传的去重索引：同一个本地文件传到同一个远程路径时复用已有任务
+#[derive(Debug, Default)]
+pub struct DedupIndex {
+    /// (local_path, original_remote_path) → task_id
+    by_key: DashMap<(PathBuf, String), String>,
+    /// task_id → (local_path, original_remote_path)
+    by_task: DashMap<String, (PathBuf, String)>,
+}
+
+impl DedupIndex {
+    /// 任务删除或完成后去掉它的条目
+    pub fn remove(&self, task_id: &str) {
+        if let Some((_, key)) = self.by_task.remove(task_id) {
+            self.by_key.remove(&key);
+        }
+    }
+}
+
 /// 上传管理器
 pub struct UploadManager {
     /// 网盘客户端（共享引用，代理热更新时自动生效）
@@ -109,10 +127,8 @@ pub struct UploadManager {
     snapshot_manager: Arc<RwLock<Option<Arc<SnapshotManager>>>>,
     /// 🔥 备份记录管理器（用于文件夹名加密映射）
     backup_record_manager: Arc<RwLock<Option<Arc<BackupRecordManager>>>>,
-    /// 去重索引：(local_path, original_remote_path) → task_id
-    dedup_index: DashMap<(PathBuf, String), String>,
-    /// 反向索引：task_id → (local_path, original_remote_path)
-    dedup_reverse: DashMap<String, (PathBuf, String)>,
+    /// 文件夹上传的去重索引（调度器在任务完成时也要删条目，所以共享）
+    dedup: Arc<DedupIndex>,
     /// 🔥 活跃任务计数器（Pending/Uploading/Encrypting/CheckingRapid），O(1) 查询
     active_count: Arc<AtomicUsize>,
     /// 🔥 多账号归属 UID
@@ -218,8 +234,7 @@ impl UploadManager {
             encryption_config_store,
             snapshot_manager: Arc::new(RwLock::new(None)),
             backup_record_manager: Arc::new(RwLock::new(None)),
-            dedup_index: DashMap::new(),
-            dedup_reverse: DashMap::new(),
+            dedup: Arc::new(DedupIndex::default()),
             active_count: Arc::new(AtomicUsize::new(0)),
             // 🔥 多账号归属（从 user_auth.uid 提取）——后续主创建/备份/恢复 3 个
             // UploadTask 路径都会链调 .with_owner_uid(self.owner_uid)。
@@ -1992,6 +2007,7 @@ impl UploadManager {
         let persistence_manager = self.persistence_manager.lock().await.clone();
         let ws_manager = self.ws_manager.read().await.clone();
         let tasks = self.tasks.clone();
+        let dedup = self.dedup.clone();
         let backup_notification_tx = self.backup_notification_tx.read().await.clone();
         // 🔥 克隆活跃计数器，用于后台失败时回滚 active_count
         let active_count = self.active_count.clone();
@@ -2348,6 +2364,7 @@ impl UploadManager {
                 snapshot_manager,
                 // 🔥 Manager 任务列表引用（用于任务完成时立即清理）
                 manager_tasks: Some(tasks.clone()),
+                manager_dedup: Some(dedup.clone()),
             };
 
             if let Err(e) = scheduler.register_task(schedule_info).await {
@@ -3944,7 +3961,7 @@ impl UploadManager {
         let canonical =
             dunce::canonicalize(local_path).unwrap_or_else(|_| local_path.to_path_buf());
         let key = (canonical, original_remote_path.to_string());
-        self.dedup_index.get(&key).map(|v| v.value().clone())
+        self.dedup.by_key.get(&key).map(|v| v.value().clone())
     }
 
     /// 重建去重索引条目（恢复任务时调用）
@@ -3963,15 +3980,13 @@ impl UploadManager {
             local_path.to_path_buf()
         });
         let key = (canonical, original_remote_path.to_string());
-        self.dedup_index.insert(key.clone(), task_id.to_string());
-        self.dedup_reverse.insert(task_id.to_string(), key);
+        self.dedup.by_key.insert(key.clone(), task_id.to_string());
+        self.dedup.by_task.insert(task_id.to_string(), key);
     }
 
     /// 移除去重索引条目
     fn remove_dedup_entry(&self, task_id: &str) {
-        if let Some((_, key)) = self.dedup_reverse.remove(task_id) {
-            self.dedup_index.remove(&key);
-        }
+        self.dedup.remove(task_id);
     }
 
     /// 批量创建去重任务
@@ -4053,8 +4068,8 @@ impl UploadManager {
             match task_result {
                 Ok(task_id) => {
                     let key = (canonical, original_remote_path.clone());
-                    self.dedup_index.insert(key.clone(), task_id.clone());
-                    self.dedup_reverse.insert(task_id.clone(), key);
+                    self.dedup.by_key.insert(key.clone(), task_id.clone());
+                    self.dedup.by_task.insert(task_id.clone(), key);
 
                     // 更新 metadata 的 original_remote_path
                     self.update_task_original_remote_path(&task_id, &original_remote_path)
@@ -4795,6 +4810,7 @@ impl UploadManager {
         // scheduler 始终就绪
         let scheduler = self.scheduler.clone();
         let tasks = self.tasks.clone();
+        let dedup = self.dedup.clone();
         let client = self.client.clone();
         let server_health = self.server_health.clone();
         let vip_type = self.vip_type;
@@ -5037,6 +5053,7 @@ impl UploadManager {
                             let ws_manager_clone = ws_manager.read().await.clone();
                             // 🔥 克隆 tasks 引用，用于保存创建的分片管理器
                             let tasks_clone = tasks.clone();
+                            let dedup_clone = dedup.clone();
                             // 🔥 克隆备份通知发送器
                             let backup_notification_tx_clone =
                                 backup_notification_tx.read().await.clone();
@@ -5420,6 +5437,7 @@ impl UploadManager {
                                     snapshot_manager: snapshot_manager_clone,
                                     // 🔥 Manager 任务列表引用（用于任务完成时立即清理）
                                     manager_tasks: Some(tasks_clone.clone()),
+                                    manager_dedup: Some(dedup_clone.clone()),
                                 };
 
                                 if let Err(e) = scheduler_clone.register_task(schedule_info).await {

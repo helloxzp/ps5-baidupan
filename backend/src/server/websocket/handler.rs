@@ -14,6 +14,10 @@ use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
+const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+const IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// WebSocket 路由处理器
 ///
 /// 升级 HTTP 连接为 WebSocket，处理消息收发
@@ -47,17 +51,42 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let ws_manager = Arc::clone(&state.ws_manager);
     let _conn_id = connection_id.clone();
 
+    // 最后一次收到客户端任何消息（含 Pong）的时间，发送任务据此判断连接是否还活着
+    let last_seen = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let last_seen_send = last_seen.clone();
+
     // 启动发送任务
-    let send_task = tokio::spawn(async move {
-        while let Some(message) = message_receiver.recv().await {
-            match serde_json::to_string(&message) {
-                Ok(json) => {
-                    if sender.send(Message::Text(json.into())).await.is_err() {
-                        break;
+    // - 每 PING_EVERY 发一次 Ping，浏览器会自动回 Pong；IDLE_LIMIT 内什么都没收到就断开（半开连接）
+    // - 一条消息 SEND_TIMEOUT 内写不出去也断开（客户端不读，socket 写满）
+    let mut send_task = tokio::spawn(async move {
+        let mut ping = tokio::time::interval(PING_EVERY);
+        ping.tick().await; // 第一次立即触发，跳过
+        loop {
+            let frame = tokio::select! {
+                message = message_receiver.recv() => {
+                    let Some(message) = message else { break };
+                    match serde_json::to_string(&message) {
+                        Ok(json) => Message::Text(json.into()),
+                        Err(e) => {
+                            error!("序列化消息失败: {}", e);
+                            continue;
+                        }
                     }
                 }
-                Err(e) => {
-                    error!("序列化消息失败: {}", e);
+                _ = ping.tick() => {
+                    if last_seen_send.lock().unwrap().elapsed() > IDLE_LIMIT {
+                        warn!("WebSocket 连接 {} 超过 {:?} 没有响应，断开", _conn_id, IDLE_LIMIT);
+                        break;
+                    }
+                    Message::Ping(Default::default())
+                }
+            };
+            match tokio::time::timeout(SEND_TIMEOUT, sender.send(frame)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    warn!("WebSocket 连接 {} 写入超时，断开", _conn_id);
+                    break;
                 }
             }
         }
@@ -67,8 +96,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let conn_id_recv = connection_id.clone();
 
     // 启动接收任务
-    let recv_task = tokio::spawn(async move {
+    let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(message)) = receiver.next().await {
+            *last_seen.lock().unwrap() = std::time::Instant::now();
             match message {
                 Message::Text(text) => {
                     handle_client_message(&state_recv, &conn_id_recv, &text).await;
@@ -94,15 +124,18 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         }
     });
 
-    // 等待任一任务结束
+    // 等待任一任务结束，另一个也停掉：接收任务若还活着，之后收到的订阅消息
+    // 会给已经注销的连接重新登记订阅
     tokio::select! {
-        _ = send_task => {
+        _ = &mut send_task => {
             debug!("发送任务结束: {}", connection_id);
         }
-        _ = recv_task => {
+        _ = &mut recv_task => {
             debug!("接收任务结束: {}", connection_id);
         }
     }
+    send_task.abort();
+    recv_task.abort();
 
     // 检查连接是否订阅了 cloud_dl，如果是则减少订阅者计数
     let subscriptions = ws_manager.get_subscriptions(&connection_id);

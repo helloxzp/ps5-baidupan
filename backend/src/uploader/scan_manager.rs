@@ -530,13 +530,8 @@ impl ScanManager {
             ScanTaskStatus::Completed
         };
 
-        if let Some(mut info) = active_scans.get_mut(&scan_task_id) {
-            info.status = final_status;
-            info.scanned_files = total_scanned;
-            info.created_tasks = total_created;
-            info.skipped_duplicates = total_skipped;
-            info.total_size = total_size;
-        }
+        // 结束就删：结果随下面的 WebSocket 事件推给前端，不删的话每次文件夹上传都留一条
+        active_scans.remove(&scan_task_id);
 
         // 推送完成/失败事件
         // 用闭包内 owner_uid

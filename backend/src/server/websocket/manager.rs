@@ -29,13 +29,17 @@ const LAST_SENT_EXPIRE_SECS: u64 = 60;
 /// Requirements: 13.3
 pub const MAX_PENDING_EVENTS_PER_CONNECTION: usize = 100;
 
+/// 每个连接发送队列的上限。客户端不读（标签页冻结、手机锁屏但连接没断）时消息会堆在这里，
+/// 满了就丢弃新消息；发送任务写超时后会断开这个连接，前端重连时会重新拉一次完整数据
+pub const MAX_QUEUED_MESSAGES_PER_CONNECTION: usize = 256;
+
 /// WebSocket 连接信息
 #[derive(Debug)]
 pub struct WsConnection {
     /// 连接 ID
     pub id: String,
     /// 消息发送通道
-    pub sender: mpsc::UnboundedSender<WsServerMessage>,
+    pub sender: mpsc::Sender<WsServerMessage>,
     /// 连接时间
     #[allow(dead_code)]
     pub connected_at: Instant,
@@ -406,8 +410,8 @@ impl WebSocketManager {
     /// 注册新连接
     ///
     /// 返回用于接收服务端消息的接收器
-    pub fn register(&self, connection_id: String) -> mpsc::UnboundedReceiver<WsServerMessage> {
-        let (sender, receiver) = mpsc::unbounded_channel();
+    pub fn register(&self, connection_id: String) -> mpsc::Receiver<WsServerMessage> {
+        let (sender, receiver) = mpsc::channel(MAX_QUEUED_MESSAGES_PER_CONNECTION);
         let now = Instant::now();
 
         let connection = WsConnection {
@@ -467,8 +471,14 @@ impl WebSocketManager {
         };
 
         // 发送消息
-        match conn.sender.send(message) {
+        match conn.sender.try_send(message) {
             Ok(_) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // 不在这里注销：调用方常常正遍历 connections，注销会在 DashMap 上死锁。
+                // 发送任务那边一条消息 30 秒写不出去就会断开连接并清理
+                debug!("连接 {} 的发送队列已满（客户端不读），丢弃这条消息", connection_id);
+                false
+            }
             Err(e) => {
                 warn!("发送消息失败（可能连接已关闭）: {} - {}", connection_id, e);
                 false
@@ -481,7 +491,8 @@ impl WebSocketManager {
         let mut failed_connections = Vec::new();
 
         for conn in self.connections.iter() {
-            if conn.sender.send(message.clone()).is_err() {
+            // 队列满（客户端不读）也当作失败，循环结束后再注销
+            if conn.sender.try_send(message.clone()).is_err() {
                 failed_connections.push(conn.id.clone());
             }
         }

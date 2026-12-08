@@ -2469,6 +2469,7 @@ impl DownloadManager {
                         encryption_config_store: encryption_config_store.clone(),
                         // 🔥 Manager 任务列表引用（用于任务完成时立即清理）
                         manager_tasks: Some(tasks_clone.clone()),
+                        manager_cancellation_tokens: Some(cancellation_tokens_clone.clone()),
                         // 🔥 链接级重试次数（从配置读取）
                         max_retries,
                         // 🔥 代理故障回退管理器
@@ -3013,6 +3014,7 @@ impl DownloadManager {
                         encryption_config_store: encryption_config_store.clone(),
                         // 🔥 Manager 任务列表引用（用于任务完成时立即清理）
                         manager_tasks: Some(tasks_clone.clone()),
+                        manager_cancellation_tokens: Some(cancellation_tokens.clone()),
                         // 🔥 链接级重试次数（从配置读取）
                         max_retries,
                         // 🔥 代理故障回退管理器
@@ -8371,6 +8373,7 @@ mod tests {
             snapshot_manager: None,
             encryption_config_store: None,
             manager_tasks: Some(manager.tasks.clone()),
+            manager_cancellation_tokens: Some(manager.cancellation_tokens.clone()),
             max_retries: 1,
             fallback_mgr: None,
             slot_touch_throttler: Arc::new(crate::task_slot_pool::SlotTouchThrottler::new(

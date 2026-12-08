@@ -285,6 +285,10 @@ pub struct TaskScheduleInfo {
     pub manager_tasks: Option<
         Arc<RwLock<std::collections::HashMap<String, Arc<Mutex<crate::downloader::DownloadTask>>>>>,
     >,
+    /// DownloadManager.cancellation_tokens 的引用：任务完成后删掉它的取消令牌
+    /// （暂停、失败、删除各自会删，完成时不删的话每个下完的文件都留一条）
+    pub manager_cancellation_tokens:
+        Option<Arc<RwLock<std::collections::HashMap<String, CancellationToken>>>>,
 
     // 🔥 链接级重试次数（单次调度内换链接重试的上限）
     /// 从配置 DownloadConfig.max_retries 读取
@@ -1827,6 +1831,9 @@ impl ChunkScheduler {
                     debug!("下载任务 {} 已归档到历史数据库", task_id);
                 }
             }
+            if let Some(ref tokens) = task_info.manager_cancellation_tokens {
+                tokens.write().await.remove(task_id);
+            }
             // 🔥 分享直下任务不从内存中移除，由转存管理器清理后移除
             let is_share_direct_download = task_info.task.lock().await.is_share_direct_download;
             if !is_share_direct_download {
@@ -2695,6 +2702,7 @@ mod tests {
             snapshot_manager: None,
             encryption_config_store: None,
             manager_tasks: Some(Arc::new(RwLock::new(HashMap::new()))),
+            manager_cancellation_tokens: None,
             max_retries: 1,
             fallback_mgr: None,
             slot_touch_throttler: Arc::new(crate::task_slot_pool::SlotTouchThrottler::new(

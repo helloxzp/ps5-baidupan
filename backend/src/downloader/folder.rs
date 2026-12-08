@@ -387,6 +387,9 @@ impl FolderDownload {
     pub fn mark_completed(&mut self) {
         self.status = FolderStatus::Completed;
         self.completed_at = Some(chrono::Utc::now().timestamp());
+        // 每个子任务一条的 task_id 账只在下载中防重复计数用，完成后没用了；不持久化，
+        // 重启恢复的已完成文件夹本来就是空的。大文件夹（5 万个文件）能省下约 4 MB
+        self.counted_task_ids = HashSet::new();
     }
 
     /// 标记为失败
