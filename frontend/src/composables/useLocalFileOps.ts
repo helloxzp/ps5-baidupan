@@ -324,9 +324,9 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
   }
 
   // ===== 校验 =====
-  const hashView = reactive({ visible: false, algo: 'md5' as 'md5' | 'crc32', name: '', job: null as FileJob | null })
+  const hashView = reactive({ visible: false, algo: 'md5' as 'md5' | 'crc32' | 'verify', name: '', job: null as FileJob | null })
 
-  async function openHash(row: FileEntry, algo: 'md5' | 'crc32') {
+  async function openHash(row: { path: string; name: string }, algo: 'md5' | 'crc32' | 'verify') {
     try {
       const id = await api(() => startHash(row.path, algo))
       Object.assign(hashView, { visible: true, algo, name: row.name, job: tasks.trackJob(id, algo, row.name) })
@@ -450,7 +450,7 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
     clipboard, clipboardLabel, setClipboard, paste,
     extracting, extractLabel, installing, handleExtract, extractForm, submitExtract,
     jobPercent,
-    preview, zipForm, submitZip, hashView, onHashClosed, copyText, attr, bitsToOctal, octalToBits, saveMode,
+    preview, zipForm, submitZip, hashView, openHash, onHashClosed, copyText, attr, bitsToOctal, octalToBits, saveMode,
   })
 }
 

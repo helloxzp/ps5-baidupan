@@ -715,8 +715,388 @@ fn unpack_rar(
     })
 }
 
+// ---------------- 验证完整性（不解压） ----------------
+
+/// 验证压缩包有没有下坏，返回 JSON：`{"ok": 全部完好, "summary": 一句话, "items": [{"name","status":"ok|bad|unchecked","note"}]}`。
+/// rar：每个分卷记着「本卷数据」的 CRC，逐卷核对，能指出坏的是哪一卷（最后一卷记的是解压后整个文件的
+/// CRC，单读这一卷验不了）；zip：每个文件读一遍，按记录的 CRC 核对。`add` 返回错误就停（取消）。
+pub fn verify(path: &Path, total: &dyn Fn(u64), add: &dyn Fn(u64) -> io::Result<()>) -> io::Result<String> {
+    match detect(path) {
+        Some(Kind::Rar) => verify_rar(path, total, add),
+        Some(Kind::Zip) => verify_zip(path, total, add),
+        Some(Kind::SevenZ) => Err(io::Error::other("7z 暂不支持验证")),
+        None => Err(io::Error::other("不是 rar / zip 压缩包")),
+    }
+}
+
+/// 这套 rar 的全部分卷（缺的也列出来，存在与否由调用方看）
+fn rar_volume_list(path: &Path) -> Vec<PathBuf> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    if let Some((stem, width, have)) = rar_parts(path) {
+        let max = have.last().copied().unwrap_or(1);
+        return (1..=max).map(|k| dir.join(format!("{stem}.part{k:0width$}.rar"))).collect();
+    }
+    // 老式分卷：x.rar, x.r00, x.r01 …
+    let mut v = vec![path.to_path_buf()];
+    for k in 0.. {
+        let next = path.with_extension(format!("r{k:02}"));
+        if !next.exists() {
+            break;
+        }
+        v.push(next);
+    }
+    v
+}
+
+/// rar 里一个文件头（只留验证要用的）
+struct RarEntry {
+    data_size: u64,
+    crc: Option<u32>,
+    split_before: bool,
+    split_after: bool,
+    /// 不压缩的存储方式：数据就是原文件，整文件的 CRC 也能直接对
+    stored: bool,
+    encrypted: bool,
+}
+
+enum Vol {
+    Ok,
+    Bad(String),
+    /// 读了但验不了（原因）
+    Unchecked(String),
+}
+
+fn verify_rar(path: &Path, total: &dyn Fn(u64), add: &dyn Fn(u64) -> io::Result<()>) -> io::Result<String> {
+    let vols = rar_volume_list(path);
+    total(vols.iter().filter_map(|v| v.metadata().ok()).map(|m| m.len()).sum());
+    let mut items = Vec::new();
+    let (mut bad, mut unchecked) = (0, 0);
+    for v in &vols {
+        let name = v.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let r = if v.exists() { check_rar_volume(v, add)? } else { Vol::Bad("缺少这个分卷".into()) };
+        let (status, note) = match r {
+            Vol::Ok => ("ok", String::new()),
+            Vol::Bad(why) => {
+                bad += 1;
+                ("bad", why)
+            }
+            Vol::Unchecked(why) => {
+                unchecked += 1;
+                ("unchecked", why)
+            }
+        };
+        items.push(serde_json::json!({ "name": name, "status": status, "note": note }));
+    }
+    let summary = if bad > 0 {
+        format!("有 {bad} 个分卷损坏或缺失，重新下载标红的分卷")
+    } else if unchecked > 0 {
+        "没发现损坏（灰色的单独验不了，解压时才会验出来）".to_string()
+    } else {
+        format!("{} 个分卷全部完好", vols.len())
+    };
+    Ok(serde_json::json!({ "ok": bad == 0, "summary": summary, "items": items }).to_string())
+}
+
+fn check_rar_volume(v: &Path, add: &dyn Fn(u64) -> io::Result<()>) -> io::Result<Vol> {
+    let mut f = io::BufReader::with_capacity(1 << 20, File::open(v)?);
+    let mut sig = [0u8; 8];
+    f.read_exact(&mut sig)?;
+    let rar5 = &sig == b"Rar!\x1a\x07\x01\x00";
+    if !rar5 && &sig[..7] != b"Rar!\x1a\x07\x00" {
+        return Ok(Vol::Bad("文件头不对，不是 rar 分卷".into()));
+    }
+    if !rar5 {
+        f.seek(SeekFrom::Start(7))?;
+    }
+    let mut checked = false;
+    let mut why_not = String::new();
+    loop {
+        let entry = match if rar5 { rar5_next(&mut f) } else { rar4_next(&mut f) } {
+            Ok(Some(e)) => e,
+            Ok(None) => break,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(Vol::Bad("文件被截断了".into())),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(Vol::Bad(e.to_string())),
+            Err(e) => return Err(e),
+        };
+        let Some(entry) = entry else { continue }; // 不是文件头，已跳过
+        let verifiable = entry.crc.is_some() && !entry.encrypted && (entry.split_after || (entry.stored && !entry.split_before));
+        if !verifiable {
+            why_not = if entry.encrypted {
+                "加了密，验不了".into()
+            } else if entry.split_before {
+                "最后一卷，解压时才能验".into()
+            } else {
+                "单卷压缩包，解压时才能验".into()
+            };
+            skip_counted(&mut f, entry.data_size, add)?;
+            continue;
+        }
+        let got = crc_of(&mut f, entry.data_size, add)?;
+        if Some(got) != entry.crc {
+            return Ok(Vol::Bad("数据校验不符，下载时坏了".into()));
+        }
+        checked = true;
+    }
+    Ok(if checked || why_not.is_empty() { Vol::Ok } else { Vol::Unchecked(why_not) })
+}
+
+/// 读 n 个字节算 CRC32
+fn crc_of(f: &mut impl Read, mut n: u64, add: &dyn Fn(u64) -> io::Result<()>) -> io::Result<u32> {
+    let mut crc = crc32fast::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    while n > 0 {
+        let k = f.read(&mut buf[..n.min(1 << 20) as usize])?;
+        if k == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        crc.update(&buf[..k]);
+        add(k as u64)?;
+        n -= k as u64;
+    }
+    Ok(crc.finalize())
+}
+
+fn skip_counted(f: &mut io::BufReader<File>, n: u64, add: &dyn Fn(u64) -> io::Result<()>) -> io::Result<()> {
+    f.seek_relative(n as i64)?;
+    add(n)
+}
+
+fn vint(b: &[u8], i: &mut usize) -> io::Result<u64> {
+    let mut v = 0u64;
+    for shift in (0..64).step_by(7) {
+        let c = *b.get(*i).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "文件头损坏"))?;
+        *i += 1;
+        v |= u64::from(c & 0x7f) << shift;
+        if c & 0x80 == 0 {
+            return Ok(v);
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidData, "文件头损坏"))
+}
+
+/// 读下一个 RAR5 头。Ok(None) = 卷结束；Ok(Some(None)) = 非文件头（数据已跳过）
+fn rar5_next(f: &mut io::BufReader<File>) -> io::Result<Option<Option<RarEntry>>> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "文件头损坏");
+    let mut crc = [0u8; 4];
+    match f.read_exact(&mut crc) {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None), // 没有结束头也算读完
+        r => r?,
+    }
+    // 头大小是 vint，最多 3 字节（头不超过 2 MB）
+    let mut size_bytes = Vec::with_capacity(3);
+    loop {
+        let mut c = [0u8; 1];
+        f.read_exact(&mut c)?;
+        size_bytes.push(c[0]);
+        if c[0] & 0x80 == 0 {
+            break;
+        }
+        if size_bytes.len() >= 3 {
+            return Err(bad());
+        }
+    }
+    let hsize = vint(&size_bytes, &mut 0)? as usize;
+    let mut h = vec![0u8; hsize];
+    f.read_exact(&mut h)?;
+    let mut hc = crc32fast::Hasher::new();
+    hc.update(&size_bytes);
+    hc.update(&h);
+    if hc.finalize() != u32::from_le_bytes(crc) {
+        return Err(bad());
+    }
+    let i = &mut 0;
+    let htype = vint(&h, i)?;
+    let hflags = vint(&h, i)?;
+    let extra_size = if hflags & 1 != 0 { vint(&h, i)? as usize } else { 0 };
+    let data_size = if hflags & 2 != 0 { vint(&h, i)? } else { 0 };
+    match htype {
+        4 => return Err(io::Error::other("文件名也加了密，验不了")),
+        5 => return Ok(None),
+        2 => {}
+        _ => {
+            f.seek_relative(data_size as i64)?;
+            return Ok(Some(None));
+        }
+    }
+    let fflags = vint(&h, i)?;
+    vint(&h, i)?; // 解压后大小
+    vint(&h, i)?; // 属性
+    if fflags & 2 != 0 {
+        *i += 4; // mtime
+    }
+    let crc = if fflags & 4 != 0 {
+        let b = h.get(*i..*i + 4).ok_or_else(bad)?;
+        *i += 4;
+        Some(u32::from_le_bytes(b.try_into().unwrap()))
+    } else {
+        None
+    };
+    let method = (vint(&h, i)? >> 7) & 7;
+    // 附加区在头的最后，类型 1 = 加密
+    let mut encrypted = false;
+    let mut e = hsize.checked_sub(extra_size).ok_or_else(bad)?;
+    while e < hsize {
+        let rsize = vint(&h, &mut e)? as usize;
+        let start = e;
+        if vint(&h, &mut e)? == 1 {
+            encrypted = true;
+        }
+        e = start + rsize;
+    }
+    Ok(Some(Some(RarEntry {
+        data_size,
+        crc,
+        split_before: hflags & 8 != 0,
+        split_after: hflags & 0x10 != 0,
+        stored: method == 0,
+        encrypted,
+    })))
+}
+
+/// 读下一个 RAR4（RAR 2.9–4.x）块，返回值同 rar5_next
+fn rar4_next(f: &mut io::BufReader<File>) -> io::Result<Option<Option<RarEntry>>> {
+    let mut b = [0u8; 7];
+    match f.read_exact(&mut b) {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        r => r?,
+    }
+    let htype = b[2];
+    let flags = u16::from_le_bytes([b[3], b[4]]);
+    let size = u16::from_le_bytes([b[5], b[6]]) as usize;
+    let mut h = vec![0u8; size.checked_sub(7).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "文件头损坏"))?];
+    f.read_exact(&mut h)?;
+    let u32_at = |o: usize| h.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
+    match htype {
+        0x73 if flags & 0x80 != 0 => return Err(io::Error::other("文件名也加了密，验不了")),
+        0x7b => return Ok(None),
+        0x74 => {}
+        _ => {
+            let add = if flags & 0x8000 != 0 { u32_at(0).unwrap_or(0) } else { 0 };
+            f.seek_relative(add as i64)?;
+            return Ok(Some(None));
+        }
+    }
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "文件头损坏");
+    let mut data_size = u64::from(u32_at(0).ok_or_else(bad)?);
+    if flags & 0x100 != 0 {
+        data_size |= u64::from(u32_at(25).ok_or_else(bad)?) << 32;
+    }
+    Ok(Some(Some(RarEntry {
+        data_size,
+        crc: u32_at(9),
+        split_before: flags & 1 != 0,
+        split_after: flags & 2 != 0,
+        stored: h.get(18) == Some(&0x30),
+        encrypted: flags & 4 != 0,
+    })))
+}
+
+fn verify_zip(path: &Path, total: &dyn Fn(u64), add: &dyn Fn(u64) -> io::Result<()>) -> io::Result<String> {
+    let mut z = zip::ZipArchive::new(SeekBuf::new(File::open(path)?)).map_err(io::Error::other)?;
+    let mut sum = 0;
+    for i in 0..z.len() {
+        sum += z.by_index_raw(i).map_err(io::Error::other)?.size();
+    }
+    total(sum);
+    let (mut bad, mut skipped) = (Vec::new(), 0);
+    let mut buf = vec![0u8; 1 << 20];
+    for i in 0..z.len() {
+        let mut e = match z.by_index(i) {
+            Ok(e) => e,
+            Err(zip::result::ZipError::UnsupportedArchive(_)) => {
+                skipped += 1; // 加密 / 不支持的压缩方式
+                continue;
+            }
+            Err(e) => return Err(io::Error::other(e)),
+        };
+        let name = zip_name(e.name_raw());
+        loop {
+            match e.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => add(n as u64)?,
+                Err(_) => {
+                    bad.push(name);
+                    break;
+                }
+            }
+        }
+    }
+    let mut summary = if bad.is_empty() { format!("{} 个文件全部完好", z.len() - skipped) } else { format!("有 {} 个文件损坏，重新下载这个压缩包", bad.len()) };
+    if skipped > 0 {
+        summary += &format!("（{skipped} 个加了密或格式不支持，没验）");
+    }
+    let items: Vec<_> = bad.iter().map(|n| serde_json::json!({ "name": n, "status": "bad", "note": "校验不符" })).collect();
+    Ok(serde_json::json!({ "ok": bad.is_empty(), "summary": summary, "items": items }).to_string())
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// 手工拼一个 RAR5 分卷：一个文件头（data + 是否续到下一卷）加结束头
+    fn rar5_volume(data: &[u8], crc: u32, split_before: bool, split_after: bool) -> Vec<u8> {
+        fn v(mut x: u64, out: &mut Vec<u8>) {
+            loop {
+                let b = (x & 0x7f) as u8;
+                x >>= 7;
+                if x == 0 {
+                    out.push(b);
+                    break;
+                }
+                out.push(b | 0x80);
+            }
+        }
+        fn block(body: Vec<u8>, out: &mut Vec<u8>) {
+            let mut size = Vec::new();
+            v(body.len() as u64, &mut size);
+            let mut c = crc32fast::Hasher::new();
+            c.update(&size);
+            c.update(&body);
+            out.extend(c.finalize().to_le_bytes());
+            out.extend(size);
+            out.extend(body);
+        }
+        let mut out = b"Rar!\x1a\x07\x01\x00".to_vec();
+        let mut h = Vec::new();
+        v(2, &mut h); // 文件头
+        v(2 | if split_before { 8 } else { 0 } | if split_after { 0x10 } else { 0 }, &mut h);
+        v(data.len() as u64, &mut h);
+        v(4, &mut h); // 有 CRC
+        v(data.len() as u64, &mut h);
+        v(0, &mut h);
+        h.extend(crc.to_le_bytes());
+        v(0, &mut h); // 存储方式
+        v(0, &mut h);
+        v(1, &mut h);
+        h.push(b'a');
+        block(h, &mut out);
+        out.extend(data);
+        let mut end = Vec::new();
+        v(5, &mut end);
+        v(0, &mut end);
+        v(0, &mut end);
+        block(end, &mut out);
+        out
+    }
+
+    #[test]
+    fn verify_rar_points_at_bad_volume() {
+        let t = tempfile::TempDir::new().unwrap();
+        let crc = |d: &[u8]| crc32fast::hash(d);
+        let (a, b) = (vec![1u8; 5000], vec![2u8; 3000]);
+        fs::write(t.path().join("G.part1.rar"), rar5_volume(&a, crc(&a), false, true)).unwrap();
+        let mut bad = rar5_volume(&b, crc(&b), true, true);
+        let n = bad.len();
+        bad[n - 100] ^= 0xff; // part2 的数据坏了一个字节
+        fs::write(t.path().join("G.part2.rar"), bad).unwrap();
+        fs::write(t.path().join("G.part4.rar"), rar5_volume(b"z", 0, true, false)).unwrap();
+        let out: serde_json::Value = serde_json::from_str(&verify(&t.path().join("G.part1.rar"), &|_| {}, &|_| Ok(())).unwrap()).unwrap();
+        let st: Vec<_> = out["items"].as_array().unwrap().iter().map(|i| (i["name"].as_str().unwrap(), i["status"].as_str().unwrap())).collect();
+        assert_eq!(st, [("G.part1.rar", "ok"), ("G.part2.rar", "bad"), ("G.part3.rar", "bad"), ("G.part4.rar", "unchecked")]);
+        assert_eq!(out["items"][1]["note"], "数据校验不符，下载时坏了");
+        assert_eq!(out["ok"], false);
+        assert!(out["summary"].as_str().unwrap().starts_with("有 2 个分卷"));
+    }
+
     #[test]
     fn unrar_fatal_errors_return_instead_of_throwing() {
         extern "C" {

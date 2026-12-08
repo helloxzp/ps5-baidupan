@@ -1284,13 +1284,6 @@ onUnmounted(() => {
     padding: 18px 24px;
     margin-right: 0;
 
-    .el-dialog__title {
-      font-size: 17px;
-      font-weight: 600;
-      color: #303133;
-      letter-spacing: 0.3px;
-    }
-
     .el-dialog__headerbtn {
       top: 18px;
       right: 20px;
@@ -1489,9 +1482,6 @@ onUnmounted(() => {
       padding: 16px 18px;
       background: linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%);
 
-      .el-dialog__title {
-        font-size: 16px;
-      }
 
       .el-dialog__headerbtn {
         top: 16px;
@@ -1686,9 +1676,6 @@ onUnmounted(() => {
     .el-dialog__header {
       padding: 14px 16px;
 
-      .el-dialog__title {
-        font-size: 15px;
-      }
     }
 
     .el-dialog__body {

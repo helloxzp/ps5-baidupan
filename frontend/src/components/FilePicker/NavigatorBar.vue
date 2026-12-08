@@ -145,7 +145,8 @@ const inputPath = ref('')
 const isEditing = ref(false)
 const searchInput = ref('')
 const searchInputRef = ref<InstanceType<typeof import('element-plus')['ElInput']> | null>(null)
-const isSearchExpanded = ref(props.mode !== 'upload')
+// 手机上默认收成一个搜索按钮（点开再展开），省一整行；电脑上默认展开（上传模式除外）
+const isSearchExpanded = ref(props.mode !== 'upload' && !isMobile.value)
 
 // 面包屑数据
 const breadcrumbs = computed(() => {

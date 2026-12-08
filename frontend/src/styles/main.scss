@@ -214,3 +214,31 @@ $header-control: 28px;
 ) {
   scrollbar-gutter: stable;
 }
+
+// 所有弹窗（对话框 / 确认框 / 抽屉）的标题统一做成标签样式（同 el-tag 的浅蓝底），字比 Element 默认的 18px 小
+.el-dialog__title,
+.el-message-box__title > span,
+.el-drawer__title {
+  display: inline-block;
+  padding: 2px 12px;
+  border: 1px solid var(--el-color-primary-light-8);
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+// 抽屉的标题在 flex 头里，Element 用 `.el-drawer__header > :first-child { flex: 1 }` 把它拉满一整行，压回去
+.el-drawer__header > .el-drawer__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.el-drawer__header .el-drawer__close-btn {
+  margin-left: auto;
+}

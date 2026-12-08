@@ -137,6 +137,11 @@
       <div class="attr-muted">内容解到「解压到」下的这个新文件夹里；已有同名文件或文件夹时自动改成「名字 (2)」，不会覆盖</div>
     </el-form>
     <template #footer>
+      <el-button
+          v-if="/\.(rar|zip)$/i.test(ops.extractForm.path)"
+          class="verify-btn"
+          @click="ops.openHash({ path: ops.extractForm.path, name: baseName(ops.extractForm.path) }, 'verify')"
+      >验证完整性</el-button>
       <el-button @click="ops.extractForm.visible = false">取消</el-button>
       <el-button type="primary" :disabled="!ops.extractForm.dir.trim() || !ops.extractForm.folder.trim()" @click="ops.submitExtract">开始解压</el-button>
     </template>
@@ -152,34 +157,61 @@
   />
 
   <!-- 校验 -->
-  <el-dialog v-model="ops.hashView.visible" :title="`${ops.hashView.algo.toUpperCase()} 校验`" :width="isMobile ? '95%' : '520px'" append-to-body @closed="ops.onHashClosed">
+  <el-dialog v-model="ops.hashView.visible" :title="ops.hashView.algo === 'verify' ? '验证完整性' : `${ops.hashView.algo.toUpperCase()} 校验`" :width="isMobile ? '95%' : '520px'" append-to-body @closed="ops.onHashClosed">
     <div class="hash-name" :title="ops.hashView.name">{{ ops.hashView.name }}</div>
-    <div v-if="ops.hashView.job?.status === 'done'" class="hash-value">
+    <div v-if="ops.hashView.algo === 'verify' && ops.hashView.job?.status === 'done'" class="verify-result">
+        <div class="verify-summary" :class="verify.ok ? 'is-ok' : 'is-bad'">
+          <el-icon><CircleCheckFilled v-if="verify.ok" /><WarningFilled v-else /></el-icon>
+          <span>{{ verify.summary }}</span>
+        </div>
+        <ul v-if="verify.items.length" class="verify-list">
+          <li v-for="it in verify.items" :key="it.name" :class="`is-${it.status}`">
+            <el-icon class="verify-icon">
+              <CircleCheckFilled v-if="it.status === 'ok'" /><CircleCloseFilled v-else-if="it.status === 'bad'" /><RemoveFilled v-else />
+            </el-icon>
+            <span class="verify-name" :title="it.name">{{ it.name }}</span>
+            <span v-if="it.note" class="verify-note">{{ it.note }}</span>
+          </li>
+        </ul>
+    </div>
+    <div v-else-if="ops.hashView.job?.status === 'done'" class="hash-value">
       <code>{{ ops.hashView.job.result }}</code>
       <el-button type="primary" plain @click="ops.copyText(ops.hashView.job.result || '')">复制</el-button>
     </div>
     <div v-else-if="ops.hashView.job?.status === 'failed'" class="upload-error">{{ ops.hashView.job.error }}</div>
     <template v-else>
       <el-progress :percentage="ops.jobPercent(ops.hashView.job)" />
-      <div class="attr-muted hash-hint">大文件要算一会儿，关闭窗口会取消计算</div>
+      <div class="attr-muted hash-hint">{{ ops.hashView.algo === 'verify' ? '逐个分卷读一遍核对校验值，4 GB 大约 1 分钟；' : '大文件要算一会儿，' }}关闭窗口会取消</div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { inject } from 'vue'
-import { Scissor, CopyDocument, Picture, Document, Download } from '@element-plus/icons-vue'
+import { computed, inject } from 'vue'
+import { Scissor, CopyDocument, Picture, Document, Download, CircleCheckFilled, CircleCloseFilled, RemoveFilled, WarningFilled } from '@element-plus/icons-vue'
 import { formatFileSize } from '@/api/filesystem'
 import type { StatInfo } from '@/api/localFiles'
 import FilePickerModal from '@/components/FilePicker/FilePickerModal.vue'
 import { baseName, type LocalFileOps } from '@/composables/useLocalFileOps'
 import { useIsMobile } from '@/utils/responsive'
 
-defineProps<{ ops: LocalFileOps }>()
+const props = defineProps<{ ops: LocalFileOps }>()
 
 const isMobile = useIsMobile()
 // 已经在文件浏览弹窗里：不再套一层选目录弹窗（两层共用一个 store，会把外层的位置冲掉），路径手动填
 const inPicker = inject('inFilePicker', false)
+
+interface VerifyResult { ok: boolean; summary: string; items: { name: string; status: 'ok' | 'bad' | 'unchecked'; note: string }[] }
+/** 后端验证结果是 JSON；万一不是（旧版本）就整段当一句话显示 */
+function parseVerify(text: string | null): VerifyResult {
+  try {
+    return JSON.parse(text || '')
+  } catch {
+    return { ok: true, summary: text || '', items: [] }
+  }
+}
+
+const verify = computed(() => parseVerify(props.ops.hashView.job?.result ?? null))
 
 const KIND_LABEL: Record<StatInfo['kind'], string> = { file: '文件', directory: '文件夹', symlink: '符号链接', other: '其他' }
 
@@ -260,6 +292,96 @@ function parentOf(path: string): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.verify-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--el-border-radius-base);
+  font-size: 14px;
+
+  .el-icon {
+    font-size: 18px;
+    flex-shrink: 0;
+  }
+
+  &.is-ok {
+    color: var(--el-color-success);
+    background: var(--el-color-success-light-9);
+  }
+
+  &.is-bad {
+    color: var(--el-color-danger);
+    background: var(--el-color-danger-light-9);
+  }
+}
+
+.verify-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 45vh;
+  overflow: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--el-border-radius-base);
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    font-size: 13px;
+
+    & + li {
+      border-top: 1px solid var(--el-border-color-lighter);
+    }
+  }
+
+  .verify-icon {
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+
+  .is-ok .verify-icon {
+    color: var(--el-color-success);
+  }
+
+  .is-bad {
+    background: var(--el-color-danger-light-9);
+
+    .verify-icon,
+    .verify-note {
+      color: var(--el-color-danger);
+    }
+  }
+
+  .is-unchecked .verify-icon {
+    color: var(--el-text-color-placeholder);
+  }
+
+  .verify-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .verify-note {
+    margin-left: auto;
+    padding-left: 12px;
+    flex-shrink: 0;
+    max-width: 60%;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+    text-align: right;
+  }
+}
+
+// 放在底部最左边，和取消 / 开始解压分开
+.verify-btn {
+  float: left;
 }
 
 .hash-value {

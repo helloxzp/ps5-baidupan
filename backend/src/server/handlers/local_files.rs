@@ -326,7 +326,8 @@ pub async fn upload_local_file(
     info!("上传本地文件: {}", target.display());
 
     let result: std::io::Result<u64> = async {
-        let mut file = tokio::fs::File::create(&temp).await?;
+        // 网络上一块只有十几 KB，攒满 4 MB 才写一次盘：PS5 上每次写盘开销大（下载那边也是每次读 4 MB）
+        let mut file = tokio::io::BufWriter::with_capacity(4 << 20, tokio::fs::File::create(&temp).await?);
         let mut stream = body.into_data_stream();
         let mut written = 0u64;
         while let Some(chunk) = stream.next().await {

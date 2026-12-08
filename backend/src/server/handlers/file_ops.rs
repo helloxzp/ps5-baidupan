@@ -210,7 +210,7 @@ pub async fn cancel_job(UrlPath(id): UrlPath<String>) -> Json<ApiResponse<String
 #[derive(Deserialize)]
 pub struct HashRequest {
     path: String,
-    /// md5 / crc32
+    /// md5 / crc32 / verify（验证压缩包完整性）
     algo: String,
 }
 
@@ -221,9 +221,17 @@ pub async fn hash(State(state): State<AppState>, Query(scope): Query<Scope>, Jso
     let kind = match req.algo.as_str() {
         "md5" => "md5",
         "crc32" => "crc32",
+        #[cfg(feature = "archive")]
+        "verify" => "verify",
         other => return err(400, format!("不支持的校验算法: {other}")),
     };
     let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    #[cfg(feature = "archive")]
+    if kind == "verify" {
+        return Json(ApiResponse::success(spawn_job(kind, title, move |p| {
+            crate::archive::verify(&path, &|t| p.total.store(t, Ordering::Relaxed), &|n| p.add(n))
+        })));
+    }
     Json(ApiResponse::success(spawn_job(kind, title, move |p| hash_file(&path, kind, p))))
 }
 

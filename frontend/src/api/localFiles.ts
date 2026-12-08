@@ -253,7 +253,7 @@ export function chmodLocal(path: string, mode: string, recursive: boolean): Prom
 
 export interface FileJob {
     id: string
-    kind: 'copy' | 'move' | 'zip' | 'md5' | 'crc32'
+    kind: 'copy' | 'move' | 'zip' | 'md5' | 'crc32' | 'verify'
     title: string
     status: 'running' | 'done' | 'failed' | 'cancelled'
     result: string | null
@@ -262,7 +262,7 @@ export interface FileJob {
     total_bytes: number
 }
 
-export function startHash(path: string, algo: 'md5' | 'crc32'): Promise<string> {
+export function startHash(path: string, algo: 'md5' | 'crc32' | 'verify'): Promise<string> {
     return call(apiClient.post('/local-files/hash', { path, algo }), '校验失败')
 }
 

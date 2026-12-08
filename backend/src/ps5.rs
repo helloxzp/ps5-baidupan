@@ -301,36 +301,6 @@ unsafe impl std::alloc::GlobalAlloc for ReturningAlloc {
 #[global_allocator]
 static ALLOC: ReturningAlloc = ReturningAlloc;
 
-/// Sony libc's malloc statistics (SceLibcMallocManagedSize, version 1).
-#[repr(C)]
-#[derive(Default)]
-struct MallocManagedSize {
-    size: u16,
-    version: u16,
-    reserved: u32,
-    max_system: usize,
-    current_system: usize,
-    max_inuse: usize,
-    current_inuse: usize,
-}
-
-#[link(name = "SceLibcInternal")]
-extern "C" {
-    fn malloc_stats_fast(stats: *mut MallocManagedSize) -> libc::c_int;
-}
-
-/// "heap in use / taken from the system": how much the allocator keeps after frees.
-fn log_heap(when: &str) {
-    let mut s = MallocManagedSize { size: std::mem::size_of::<MallocManagedSize>() as u16, version: 1, ..Default::default() };
-    if unsafe { malloc_stats_fast(&mut s) } == 0 {
-        let mb = |n: usize| n as f64 / 1048576.0;
-        tracing::info!(
-            "堆内存（{}）: 在用 {:.1} MB / 占用 {:.1} MB（峰值 {:.1} / {:.1}）",
-            when, mb(s.current_inuse), mb(s.current_system), mb(s.max_inuse), mb(s.max_system)
-        );
-    }
-}
-
 fn keep_awake_while_transferring() {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -343,9 +313,7 @@ fn keep_awake_while_transferring() {
         let mut last_tick = Instant::now() - Duration::from_secs(3600);
         let mut last_keep = Instant::now() - Duration::from_secs(3600);
         let mut next_name = 0;
-        let mut active = false;
         let mut last_ret = None;
-        log_heap("启动");
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let now = rounds.load(Ordering::Relaxed);
@@ -356,13 +324,10 @@ fn keep_awake_while_transferring() {
             // 30 秒内有过传输进度就算在传输
             let busy = last_change.elapsed() < Duration::from_secs(30);
             if busy {
-                active = true;
                 if last_tick.elapsed() >= Duration::from_secs(30) {
                     last_tick = Instant::now();
                     unsafe { sceSystemServicePowerTick() }; // 阻止自动待机
                 }
-            } else if std::mem::take(&mut active) {
-                log_heap("传输结束");
             }
             // 待机休眠模式：永不休眠 = 一直续请求；自动 = 有任务时续。不再续后请求自己过期，主机照常睡下
             let keep = match baidu_netdisk_rust::downloader::scheduler::STANDBY_MODE.load(Ordering::Relaxed) {
