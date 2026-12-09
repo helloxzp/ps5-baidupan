@@ -89,6 +89,8 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// 正在解压到的文件夹（解压期间不许删除 / 改名 / 移走）
     pub dest: Mutex<Option<PathBuf>>,
+    /// 压缩包或目标在 USB / 扩展盘上（见 downloader::scheduler::EXTERNAL_ROUNDS）
+    external: AtomicBool,
 }
 
 impl Progress {
@@ -105,8 +107,16 @@ impl Progress {
 
     fn add(&self, n: u64) {
         self.done.fetch_add(n, Ordering::Relaxed);
-        // 解压期间同样阻止自动待机（见 downloader::scheduler::TRANSFER_ROUNDS）
-        crate::downloader::scheduler::TRANSFER_ROUNDS.fetch_add(1, Ordering::Relaxed);
+        self.tick();
+    }
+
+    /// 解压期间同样阻止自动待机（见 downloader::scheduler::TRANSFER_ROUNDS）
+    fn tick(&self) {
+        use crate::downloader::scheduler::{EXTERNAL_ROUNDS, TRANSFER_ROUNDS};
+        TRANSFER_ROUNDS.fetch_add(1, Ordering::Relaxed);
+        if self.external.load(Ordering::Relaxed) {
+            EXTERNAL_ROUNDS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn check_cancel(&self) -> Result<(), Error> {
@@ -137,6 +147,8 @@ pub fn extract(archive: &Path, into: Option<(&Path, &str)>, password: Option<&st
     };
     fs::create_dir(&dest)?;
     *p.dest.lock().unwrap() = Some(dest.clone());
+    let external = crate::downloader::scheduler::is_external;
+    p.external.store(external(archive) || external(&dest), Ordering::Relaxed);
     let result = match kind {
         Kind::Zip => extract_zip(archive, &dest, password, p),
         Kind::SevenZ => extract_7z(archive, &dest, password, p),
@@ -303,7 +315,7 @@ impl Files {
     fn put(&mut self, r: &mut dyn Read, size: u64, dest_real: &Path, out: PathBuf, p: &Progress) -> Result<(), Error> {
         self.prepare(dest_real, &out)?;
         if size > SMALL_FILE {
-            return write_file(r, &out, p);
+            return write_file(r, &out, size, p);
         }
         let mut data = Vec::with_capacity(size as usize);
         r.take(SMALL_FILE + 1).read_to_end(&mut data)?;
@@ -362,9 +374,11 @@ fn free_space(dir: &Path) -> Option<u64> {
 }
 
 /// 边解边写：写盘交给 write_behind 的线程，解码不用等每一块写完（同 rar）
-fn write_file(r: &mut dyn Read, out: &Path, p: &Progress) -> Result<(), Error> {
+fn write_file(r: &mut dyn Read, out: &Path, size: u64, p: &Progress) -> Result<(), Error> {
     let mut buf = vec![0u8; 1 << 20];
-    let (decoded, written) = write_behind(File::create(out)?, |sink| -> Result<(), Error> {
+    let file = File::create(out)?;
+    crate::common::bfs_reserve(&file, out, size);
+    let (decoded, written) = write_behind(file, |sink| -> Result<(), Error> {
         loop {
             p.check_cancel()?;
             let n = r.read(&mut buf)?;
@@ -621,6 +635,11 @@ fn write_behind<R>(file: fs::File, run: impl FnOnce(&mut dyn FnMut(&[u8]) -> boo
                 b.clear();
                 let _ = free_tx.send(b);
             }
+            // bfs_reserve 可能先把文件撑到了登记的大小：按实际写到的位置定长
+            if res.is_ok() {
+                use std::io::Seek;
+                res = file.stream_position().and_then(|n| file.set_len(n));
+            }
             res
         });
         let mut buf = Vec::with_capacity(BUF);
@@ -696,6 +715,7 @@ fn unpack_rar(
         // UnRAR 只解压。数据攒满 4 MB 交给写盘线程（PS5 上每次 write 很贵，ps5upload #826 实测小块写
         // 只有 ~10 MB/s）；两块缓冲轮换，一块在写盘时 UnRAR 接着解到另一块，解压和写盘同时进行。
         let file = fs::File::create(&out)?;
+        crate::common::bfs_reserve(&file, &out, size);
         // PS5 只让 payload 常驻 ~1.5 GB，4 GB 的字典窗口会被换出、越过 4 GB 后慢到 ~30 MB/s。
         // 非固实包 UnRAR 把窗口限到 1 GB，更远的回看从已经写出的文件里读（落后 ≤ 12 MB，远小于 1 GB）。
         let reader = fs::File::open(&out)?;
@@ -705,7 +725,7 @@ fn unpack_rar(
                 |data| {
                     // 进度在整个文件写完后才加（显示时读文件当前大小），这里每块都记一次活动：
                     // 解一个几十 GB 的文件要好几分钟，不记的话中途会被当成没有任务，防待机休眠失效
-                    crate::downloader::scheduler::TRANSFER_ROUNDS.fetch_add(1, Ordering::Relaxed);
+                    p.tick();
                     sink(data)
                 },
                 &p.cancel,

@@ -21,6 +21,21 @@ use tracing::{debug, error, info, warn};
 /// 有活跃下载/上传任务的调度轮数；只增不减（两个调度器都会加）。PS5 版据此判断"正在传输"，传输期间阻止主机自动待机。
 pub static TRANSFER_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 同 TRANSFER_ROUNDS，只算读写 USB / 扩展盘（/mnt/usbN、/mnt/extN）的活动。待机时只为内置硬盘的任务
+/// 保持运行：12-09 待机中往 /mnt/ext1 下载，主机卡死在待机里十几个小时（ps5-library 同样只在内置硬盘上待机干活）
+pub static EXTERNAL_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn is_external(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(|s| s.starts_with("/mnt/usb") || s.starts_with("/mnt/ext"))
+}
+
+/// 读写 `path` 时调用：在外接盘上就记一次
+pub fn note_disk(path: &std::path::Path) {
+    if is_external(path) {
+        EXTERNAL_ROUNDS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// 配置 server.standby_mode 的当前值：0 关闭、1 自动、2 永不休眠
 /// （PS5 版的待机保持线程读它，不碰异步的配置锁）
 pub static STANDBY_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);

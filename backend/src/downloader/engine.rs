@@ -3171,6 +3171,15 @@ impl DownloadEngine {
 
         let current_size = file.metadata().await.context("获取文件元数据失败")?.len();
         if current_size != size {
+            if current_size == 0 {
+                let file = file.try_clone().await.context("预分配文件空间失败")?.into_std().await;
+                tokio::task::spawn_blocking({
+                    let path = path.to_path_buf();
+                    move || crate::common::bfs_reserve(&file, &path, size)
+                })
+                .await
+                .ok();
+            }
             file.set_len(size).await.context("预分配文件空间失败")?;
         }
 

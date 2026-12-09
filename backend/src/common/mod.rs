@@ -64,3 +64,27 @@ mod zh_err_tests {
         assert_eq!(zh_err(&Error::new(ErrorKind::InvalidData, "文件头损坏")), "文件头损坏");
     }
 }
+
+/// 内置硬盘（/data、/user）上的新文件先让 BFS 真正占好空间：PS5 实测写 4 GB 从 205 提到 240 MB/s，
+/// ftruncate 只改大小、和不预分配一样快。只占到 64 KB 整数倍；之后文件大小可能就是占的长度，
+/// 调用方要自己 set_len 到准确大小。其他盘、调用失败都什么也不做。
+pub fn bfs_reserve(file: &std::fs::File, path: &std::path::Path, size: u64) {
+    #[cfg(feature = "ps5")]
+    {
+        #[link(name = "SceFsInternalForVsh")]
+        extern "C" {
+            fn sceFsBfsExtendFile(fd: std::ffi::c_int, length: i64) -> std::ffi::c_int;
+        }
+        let len = size - size % (64 << 10);
+        if len > 0 && (path.starts_with("/data") || path.starts_with("/user")) {
+            use std::os::fd::AsRawFd;
+            let fd = file.as_raw_fd();
+            unsafe {
+                sceFsBfsExtendFile(fd, len as i64);
+                libc::lseek(fd, 0, libc::SEEK_SET);
+            }
+        }
+    }
+    #[cfg(not(feature = "ps5"))]
+    let _ = (file, path, size);
+}

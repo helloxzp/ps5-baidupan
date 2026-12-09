@@ -153,6 +153,7 @@ impl UploadChunk {
     /// # 返回
     /// 分片数据字节数组
     pub async fn read_data(&self, file_path: &Path) -> Result<Vec<u8>> {
+        crate::downloader::scheduler::note_disk(file_path);
         let mut file = File::open(file_path).await.context("打开上传文件失败")?;
 
         // 定位到分片起始位置

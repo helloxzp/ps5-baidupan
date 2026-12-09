@@ -336,6 +336,7 @@ pub async fn upload_local_file(
             written += chunk.len() as u64;
             // 上传期间同样阻止主机自动待机
             crate::downloader::scheduler::TRANSFER_ROUNDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::downloader::scheduler::note_disk(&temp);
         }
         file.flush().await?;
         Ok(written)

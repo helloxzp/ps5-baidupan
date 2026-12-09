@@ -253,6 +253,7 @@ impl Chunk {
                 .context("创建输出目录失败")?;
         }
 
+        crate::downloader::scheduler::note_disk(output_path);
         let mut file = File::options()
             .create(true)
             .write(true)

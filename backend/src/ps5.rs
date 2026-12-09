@@ -136,8 +136,21 @@ fn take_over() -> bool {
 
 /// The web server accepts connections from here on.
 pub fn listening(port: u16) {
-    let ip = lan_ip().unwrap_or_else(|| "<PS5 IP>".into());
+    let found = lan_ip();
+    *ANNOUNCED.lock().unwrap() = found.clone();
+    let ip = found.unwrap_or_else(|| "<PS5 IP>".into());
     toast(&format!("baidu-ps5 v{VERSION} 已启动"), &format!("在手机或电脑上打开 http://{ip}:{port}"));
+}
+
+static ANNOUNCED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// After a rebind: only speak up when there is an address the user hasn't been shown.
+/// Waking from rest rebinds several times (clock jump, IP gone, IP back); same IP = silent.
+fn relistening(port: u16) {
+    let Some(ip) = lan_ip() else { return };
+    if ANNOUNCED.lock().unwrap().as_deref() != Some(ip.as_str()) {
+        listening(port);
+    }
 }
 
 /// Startup returned an error: the payload is about to exit.
@@ -306,10 +319,13 @@ fn keep_awake_while_transferring() {
     use std::time::{Duration, Instant};
     // 两个名字轮换：续一个请求时另一个仍然有效，中间不会断档
     const NAMES: [&std::ffi::CStr; 2] = [c"baidu-ps5 A", c"baidu-ps5 B"];
-    let rounds = &baidu_netdisk_rust::downloader::scheduler::TRANSFER_ROUNDS;
+    use baidu_netdisk_rust::downloader::scheduler::{EXTERNAL_ROUNDS, TRANSFER_ROUNDS};
+    let rounds = &TRANSFER_ROUNDS;
     std::thread::spawn(move || {
         let mut last = rounds.load(Ordering::Relaxed);
         let mut last_change = Instant::now() - Duration::from_secs(3600);
+        let mut last_ext = EXTERNAL_ROUNDS.load(Ordering::Relaxed);
+        let mut last_ext_change = Instant::now() - Duration::from_secs(3600);
         let mut last_tick = Instant::now() - Duration::from_secs(3600);
         let mut last_keep = Instant::now() - Duration::from_secs(3600);
         let mut next_name = 0;
@@ -321,18 +337,25 @@ fn keep_awake_while_transferring() {
                 last = now;
                 last_change = Instant::now();
             }
+            let ext = EXTERNAL_ROUNDS.load(Ordering::Relaxed);
+            if ext != last_ext {
+                last_ext = ext;
+                last_ext_change = Instant::now();
+            }
             // 30 秒内有过传输进度就算在传输
             let busy = last_change.elapsed() < Duration::from_secs(30);
+            // 30 秒内读写过 USB / 扩展盘：待机时不保持运行，让主机照常睡下（进程冻住，唤醒后接着传）
+            let external = last_ext_change.elapsed() < Duration::from_secs(30);
             if busy {
                 if last_tick.elapsed() >= Duration::from_secs(30) {
                     last_tick = Instant::now();
                     unsafe { sceSystemServicePowerTick() }; // 阻止自动待机
                 }
             }
-            // 待机休眠模式：永不休眠 = 一直续请求；自动 = 有任务时续。不再续后请求自己过期，主机照常睡下
+            // 待机休眠模式：永不休眠 = 一直续请求；自动 = 有任务时续；两种都不为 USB / 扩展盘续。不再续后请求自己过期，主机照常睡下
             let keep = match baidu_netdisk_rust::downloader::scheduler::STANDBY_MODE.load(Ordering::Relaxed) {
-                2 => true,
-                1 => busy,
+                2 => !external,
+                1 => busy && !external,
                 _ => false,
             };
             if last_keep.elapsed() >= Duration::from_secs(5) && keep {
@@ -386,7 +409,7 @@ pub async fn serve_rebinding(
                 }
             }
         };
-        listening(port);
+        relistening(port);
     }
 }
 
