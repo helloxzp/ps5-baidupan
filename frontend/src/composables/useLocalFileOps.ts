@@ -77,6 +77,7 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
     const count = items.length
     const paths = items.map(f => f.path)
     const what = count === 1 ? `「${items[0].name}」` : `选中的 ${count} 个文件/文件夹`
+    let submitting = false // 双击 / 回车可能在按钮变成"删除中"之前触发第二次，只发一次请求
     try {
       await ElMessageBox.confirm(
           `确定要删除${what}吗？此操作不可恢复！`,
@@ -87,6 +88,8 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
             type: 'warning',
             beforeClose: async (action, instance, done) => {
               if (action !== 'confirm') { done(); return }
+              if (submitting) return
+              submitting = true
               instance.confirmButtonLoading = true
               instance.confirmButtonText = '删除中...'
               try {
@@ -222,37 +225,19 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
   // ===== 安装 pkg 到本机 =====
   const installing = ref('')
 
-  // 安装 pkg：名称和封面都可选，留空就不改（卡片照常用文件名、系统默认图）
-  const installForm = reactive({ visible: false, path: '', fileName: '', name: '', icon: '', iconName: '' })
+  // 安装 pkg：可选填安装通知里显示的名称，留空就不改（通知照常用文件名）
+  const installForm = reactive({ visible: false, path: '', fileName: '', name: '' })
 
   function handleInstall(row: FileEntry) {
-    Object.assign(installForm, { visible: true, path: row.path, fileName: row.name, name: '', icon: '', iconName: '' })
-  }
-
-  /** 选封面：只收 PNG / JPG，不超过 1 MB，读成 data URL 预览并随安装请求发出 */
-  function pickInstallIcon(file: File) {
-    if (!/^image\/(png|jpeg)$/.test(file.type)) {
-      ElMessage.error('封面只支持 PNG 或 JPG 图片')
-      return
-    }
-    if (file.size > 1024 * 1024) {
-      ElMessage.error('封面图片不能超过 1 MB')
-      return
-    }
-    const reader = new FileReader()
-    reader.onload = () => {
-      installForm.icon = String(reader.result || '')
-      installForm.iconName = file.name
-    }
-    reader.readAsDataURL(file)
+    Object.assign(installForm, { visible: true, path: row.path, fileName: row.name, name: '' })
   }
 
   async function submitInstall() {
-    const { path, name, icon } = installForm
+    const { path, name } = installForm
     installForm.visible = false
     installing.value = path
     try {
-      ElMessage.success(await api(() => installPkg(path, name.trim() || undefined, icon || undefined)))
+      ElMessage.success(await api(() => installPkg(path, name.trim() || undefined)))
       tasks.watchInstalls()
     } catch (error: any) {
       ElMessage.error({ message: error.message || '安装失败', duration: 8000 })
@@ -467,7 +452,7 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
     readOnly, canModify, menuItems, run, download, confirmDelete, mkdir, upload, pickUpload, drop,
     clipboard, clipboardLabel, setClipboard, paste,
     extracting, extractLabel, installing, handleExtract, extractForm, submitExtract,
-    installForm, pickInstallIcon, submitInstall,
+    installForm, submitInstall,
     jobPercent,
     preview, zipForm, submitZip, hashView, openHash, onHashClosed, copyText, attr, bitsToOctal, octalToBits, saveMode,
   })

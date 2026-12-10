@@ -123,12 +123,19 @@ fn escalate() -> bool {
     }
 }
 
+/// 提权（uid 0、系统安装身份、全部能力），整个进程只做一次，返回是否全部成功。
+/// 安装 pkg 要用；后台删除碰到别的账户（如游戏运行时的 uid 1）建的文件没权限时也用。
+pub fn escalate_once() -> bool {
+    static DONE: OnceLock<bool> = OnceLock::new();
+    *DONE.get_or_init(escalate)
+}
+
 /// 提权 + 初始化，整个进程只做一次。
 fn ready() -> Result<(), String> {
     static READY: OnceLock<Result<(), String>> = OnceLock::new();
     READY
         .get_or_init(|| {
-            if !escalate() {
+            if !escalate_once() {
                 tracing::warn!("pkg 安装：部分提权失败，继续尝试");
             }
             match unsafe { sceAppInstUtilInitialize() } {
@@ -140,7 +147,7 @@ fn ready() -> Result<(), String> {
 }
 
 /// 成功时返回安装服务回报的 content ID（PS5 包有时不回报，为空）
-fn install(uri: &str, name: &str, icon_url: &str) -> Result<String, u32> {
+fn install(uri: &str, name: &str) -> Result<String, u32> {
     // Sony 可能在返回后还读这些字符串：故意泄漏（每次安装几十字节）
     let leak = |s: &str| CString::new(s).unwrap_or_default().into_raw() as *const c_char;
     let empty = leak("");
@@ -150,7 +157,7 @@ fn install(uri: &str, name: &str, icon_url: &str) -> Result<String, u32> {
         playgo_scenario_id: empty,
         content_id: empty,
         content_name: leak(name),
-        icon_url: if icon_url.is_empty() { empty } else { leak(icon_url) },
+        icon_url: empty,
         unknown_30: 0,
         reserved: [0; 7],
     };
@@ -279,33 +286,6 @@ fn hint(code: u32) -> &'static str {
 // ponytail: 令牌在 payload 退出前一直有效（128 位随机，只给本机系统用）；量大了再加过期。
 static SERVED: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Default::default);
 
-// 卡片封面图片：令牌 → (内容, Content-Type)。同 SERVED，只给本机系统读
-static ICONS: LazyLock<Mutex<HashMap<String, (Vec<u8>, &'static str)>>> = LazyLock::new(Default::default);
-
-/// `GET /pkg-icon/<令牌>`：给系统安装服务读卡片封面（不走 Web 认证，令牌即凭证）
-pub async fn serve_icon(Path(file): Path<String>) -> Response {
-    let token = file.split('.').next().unwrap_or(&file);
-    match ICONS.lock().unwrap().get(token).cloned() {
-        Some((bytes, ty)) => ([(axum::http::header::CONTENT_TYPE, ty)], bytes).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-/// 前端传来的封面（data URL 或纯 base64）：只收 PNG / JPG、不超过 1 MB，返回 (内容, 类型, 扩展名)
-fn parse_icon(data: &str) -> Result<(Vec<u8>, &'static str, &'static str), String> {
-    use base64::Engine;
-    let b64 = data.split_once(";base64,").map(|(_, b)| b).unwrap_or(data);
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|_| "封面图片数据不对".to_string())?;
-    if bytes.len() > 1 << 20 {
-        return Err("封面图片不能超过 1 MB".to_string());
-    }
-    match bytes.as_slice() {
-        [0x89, b'P', b'N', b'G', ..] => Ok((bytes, "image/png", "png")),
-        [0xFF, 0xD8, 0xFF, ..] => Ok((bytes, "image/jpeg", "jpg")),
-        _ => Err("封面只支持 PNG 或 JPG 图片".to_string()),
-    }
-}
-
 /// `GET /pkg-serve/<令牌>.pkg`：给系统安装服务读文件（不走 Web 认证，令牌即凭证）。
 pub async fn serve_pkg(Path(file): Path<String>, req: Request) -> Response {
     let token = file.strip_suffix(".pkg").unwrap_or(&file);
@@ -328,15 +308,13 @@ pub async fn serve_pkg(Path(file): Path<String>, req: Request) -> Response {
 #[derive(Deserialize)]
 pub struct InstallRequest {
     path: String,
-    /// 主机下载队列卡片上显示的名称（不填用文件名）
+    /// 安装通知里显示的名称（不填用文件名）。实测只影响通知：下载队列卡片、主屏幕
+    /// 仍用包里自带的标题和图标（content_name / icon_url 改不了它们，ps5upload 同一接口同样如此）
     #[serde(default)]
     name: Option<String>,
-    /// 卡片封面：PNG / JPG 的 data URL（不填用系统默认图）
-    #[serde(default)]
-    icon: Option<String>,
 }
 
-/// `POST /api/v1/pkg/install {path, name?, icon?}`：返回成功表示系统已接受，安装在主机后台进行。
+/// `POST /api/v1/pkg/install {path, name?}`：返回成功表示系统已接受，安装在主机后台进行。
 pub async fn install_pkg(
     State(state): State<AppState>,
     axum::extract::Query(scope): axum::extract::Query<crate::server::handlers::local_files::Scope>,
@@ -362,23 +340,14 @@ pub async fn install_pkg(
     SERVED.lock().unwrap().insert(token.clone(), path.clone());
     let http = format!("http://127.0.0.1:{port}/pkg-serve/{token}.pkg");
     let file_name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = crate::common::clean_name(req.name.as_deref(), &file_name, 255);
-    // 封面：存进 ICONS，经本机 http 交给系统（同 pkg 本身）
-    let icon_url = match req.icon.as_deref().filter(|d| !d.is_empty()).map(parse_icon) {
-        Some(Err(e)) => return Json(ApiResponse::error(400, e)),
-        Some(Ok((bytes, ty, ext))) => {
-            ICONS.lock().unwrap().insert(token.clone(), (bytes, ty));
-            format!("http://127.0.0.1:{port}/pkg-icon/{token}.{ext}")
-        }
-        None => String::new(),
-    };
-    tracing::info!("安装 pkg: {} 名称「{}」封面 {} via {:?} / {}", path.display(), name, !icon_url.is_empty(), local, http);
-    // 自定义名称 / 封面被系统当成参数错误（0x80A30003）拒绝时，去掉它们再装一次：卡片只是外观，不能害安装失败
-    let custom = name != file_name || !icon_url.is_empty();
-    let install = move |uri: &str| match install(uri, &name, &icon_url) {
-        Err(0x80A30003) if custom => {
-            tracing::warn!("自定义卡片被拒（0x80A30003），改用默认卡片重试");
-            install(uri, &file_name, "")
+    // 13.60 实测：128 字节及以上会被拒（0x80A30003），127 可以（ps5upload 同样测得）
+    let name = crate::common::clean_name(req.name.as_deref(), &file_name, 127);
+    tracing::info!("安装 pkg: {} 名称「{}」 via {:?} / {}", path.display(), name, local, http);
+    // 自定义名称被系统当成参数错误（0x80A30003）拒绝时，换回文件名再装一次：名称只是外观，不能害安装失败
+    let install = move |uri: &str| match install(uri, &name) {
+        Err(0x80A30003) if name != file_name => {
+            tracing::warn!("自定义名称被拒（0x80A30003），改用文件名重试");
+            install(uri, &file_name)
         }
         r => r,
     };
@@ -419,7 +388,6 @@ pub async fn install_pkg(
         }
         Err(e) => {
             SERVED.lock().unwrap().remove(&token);
-            ICONS.lock().unwrap().remove(&token);
             let msg = match e {
                 Ok(code) => match hint(code) {
                     "" => format!("安装失败 0x{code:08X}"),

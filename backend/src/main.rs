@@ -911,9 +911,7 @@ async fn run() -> anyhow::Result<()> {
         ;
     // 给系统安装服务读 pkg 文件（令牌即凭证，不走 Web 认证）
     #[cfg(feature = "ps5")]
-    let app = app
-        .route("/pkg-serve/{file}", get(handlers::pkg::serve_pkg))
-        .route("/pkg-icon/{file}", get(handlers::pkg::serve_icon));
+    let app = app.route("/pkg-serve/{file}", get(handlers::pkg::serve_pkg));
     // The PS5 payload serves the web UI from memory; elsewhere it comes from disk.
     #[cfg(feature = "ps5")]
     let app = app.fallback(ps5::serve_frontend);

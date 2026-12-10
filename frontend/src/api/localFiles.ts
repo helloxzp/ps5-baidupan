@@ -153,12 +153,9 @@ export async function listPkgJobs(): Promise<PkgInstallJob[]> {
     return (await getWebSocketClient().query<PkgInstallJob[] | null>('pkg_jobs')) || []
 }
 
-/**
- * 成功表示系统已接受，安装在主机后台进行。
- * name：主机下载队列卡片上的名称；icon：卡片封面（PNG / JPG 的 data URL）。都不填就不改
- */
-export async function installPkg(path: string, name?: string, icon?: string): Promise<string> {
-    const response = await apiClient.post<ApiResponse<string>>('/pkg/install', { path, name, icon }, { timeout: 90000 })
+/** 成功表示系统已接受，安装在主机后台进行。name：安装通知里显示的名称（不填用文件名） */
+export async function installPkg(path: string, name?: string): Promise<string> {
+    const response = await apiClient.post<ApiResponse<string>>('/pkg/install', { path, name }, { timeout: 90000 })
     if (response.data.code !== 0 || !response.data.data) {
         throw new Error(response.data.message || '安装失败')
     }

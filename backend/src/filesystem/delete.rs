@@ -102,11 +102,18 @@ fn hide(path: &Path) -> io::Result<PathBuf> {
 
 /// 真正删掉（阻塞）。改名失败时也可以直接拿原路径调它兜底。
 pub fn purge(path: &Path) {
-    let r = match path.symlink_metadata() {
+    let remove = || match path.symlink_metadata() {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
         Err(_) => Ok(()),
     };
+    let mut r = remove();
+    // 别的账户建的文件（如游戏运行时 uid 1 写的存档）没权限删：提权后再删一次
+    #[cfg(feature = "ps5")]
+    if r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) && crate::server::handlers::pkg::escalate_once() {
+        tracing::info!("没有权限删除 {}，提权后重试", path.display());
+        r = remove();
+    }
     if let Err(e) = r {
         tracing::error!("后台删除失败 {}: {}", path.display(), e);
     }

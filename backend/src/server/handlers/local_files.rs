@@ -102,6 +102,12 @@ pub async fn delete_local_files(
 
     for path_str in &request.paths {
         let Some(canonical) = resolve(&state, path_str, scope.all).await.filter(|p| p.parent().is_some() && writable(p, true, scope.all) && !in_use(p)) else {
+            // 已经不存在（例如同一个删除请求重复发了两次）：算删掉了，不报失败
+            if crate::common::storage::io_path(std::path::Path::new(path_str)).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                info!("要删除的已经不存在，算作已删除: {}", path_str);
+                deleted_count += 1;
+                continue;
+            }
             error!("路径不可删除: {}", path_str);
             failed_paths.push(path_str.clone());
             continue;
