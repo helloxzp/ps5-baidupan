@@ -93,6 +93,8 @@ pub fn save_metadata(wal_dir: &Path, metadata: &TaskMetadata) -> io::Result<()> 
     })?;
 
     writer.flush()?;
+    // 改名前先落盘：否则断电时改名已生效、内容还没写进去，会留下空的 .meta
+    writer.get_ref().sync_all()?;
     drop(writer);
 
     // 原子重命名
@@ -215,6 +217,14 @@ pub fn scan_all_metadata(wal_dir: &Path) -> io::Result<Vec<TaskMetadata>> {
         if path.is_file() {
             if let Some(ext) = path.extension() {
                 if ext == META_EXTENSION {
+                    // 空文件是旧版本断电留下的（改名前没落盘），任务已无法恢复：连同 WAL 一起删掉
+                    if entry.metadata().is_ok_and(|m| m.len() == 0) {
+                        if let Some(task_id) = path.file_stem().and_then(|s| s.to_str()) {
+                            warn!("删除空的元数据文件及其 WAL: {:?}", path);
+                            let _ = delete_task_files(wal_dir, task_id);
+                        }
+                        continue;
+                    }
                     match load_metadata_from_path(&path) {
                         Ok(metadata) => metadata_list.push(metadata),
                         Err(e) => {
@@ -560,10 +570,16 @@ mod tests {
 
         // 创建一个无效的 meta 文件
         fs::write(wal_dir.join("invalid.meta"), "not valid json").unwrap();
+        // 断电留下的空 meta 和它的 WAL
+        File::create(wal_dir.join("empty.meta")).unwrap();
+        fs::write(wal_dir.join("empty.wal"), "x").unwrap();
 
         // 扫描
         let metadata_list = scan_all_metadata(wal_dir).unwrap();
         assert_eq!(metadata_list.len(), 3);
+        assert!(!wal_dir.join("empty.meta").exists());
+        assert!(!wal_dir.join("empty.wal").exists());
+        assert!(wal_dir.join("invalid.meta").exists());
 
         // 验证任务 ID
         let mut task_ids: Vec<_> = metadata_list.iter().map(|m| m.task_id.clone()).collect();
