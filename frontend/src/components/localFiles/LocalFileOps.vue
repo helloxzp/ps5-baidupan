@@ -83,7 +83,7 @@
 
   <!-- 压缩 -->
   <el-dialog v-model="ops.zipForm.visible" title="压缩成 zip" :width="isMobile ? '95%' : '520px'" append-to-body>
-    <el-form label-width="80px" @submit.prevent>
+    <el-form label-width="80px" label-position="left" @submit.prevent>
       <el-form-item label="压缩">
         <span class="hash-name" :title="ops.zipForm.source">{{ ops.zipForm.source.split('/').pop() }}</span>
       </el-form-item>
@@ -121,10 +121,34 @@
   />
 
   <!-- 解压 -->
+  <el-dialog v-model="ops.installForm.visible" title="安装到本机" :width="isMobile ? '95%' : '520px'" append-to-body>
+    <el-form label-width="80px" label-position="left" @submit.prevent>
+      <el-form-item label="安装包">
+        <span class="form-text" :title="ops.installForm.path">{{ ops.installForm.fileName }}</span>
+      </el-form-item>
+      <el-form-item label="卡片名称">
+        <el-input v-model="ops.installForm.name" placeholder="留空则不修改" maxlength="80" clearable />
+      </el-form-item>
+      <el-form-item label="卡片封面">
+        <div class="install-icon">
+          <img v-if="ops.installForm.icon" :src="ops.installForm.icon" alt="封面" class="install-icon__img" />
+          <el-button size="small" @click="iconInput?.click()">{{ ops.installForm.icon ? '更换' : '选择图片' }}</el-button>
+          <el-button v-if="ops.installForm.icon" size="small" text @click="ops.installForm.icon = ''; ops.installForm.iconName = ''">不用封面</el-button>
+          <input ref="iconInput" type="file" accept="image/png,image/jpeg" hidden @change="onIconPicked" />
+        </div>
+      </el-form-item>
+      <div class="attr-muted">名称和封面只影响主机下载队列里这张卡片的样子，不改游戏本身；都不填就照常显示。封面建议用 512×512 的 PNG，不超过 1 MB。安装由主机在后台进行，完成前请不要关闭本程序。</div>
+    </el-form>
+    <template #footer>
+      <el-button @click="ops.installForm.visible = false">取消</el-button>
+      <el-button type="primary" @click="ops.submitInstall">安装</el-button>
+    </template>
+  </el-dialog>
+
   <el-dialog v-model="ops.extractForm.visible" title="解压" :width="isMobile ? '95%' : '520px'" append-to-body>
-    <el-form label-width="80px" @submit.prevent>
+    <el-form label-width="80px" label-position="left" @submit.prevent>
       <el-form-item label="压缩包">
-        <span class="hash-name" :title="ops.extractForm.path">{{ baseName(ops.extractForm.path) }}</span>
+        <span class="form-text" :title="ops.extractForm.path">{{ baseName(ops.extractForm.path) }}</span>
       </el-form-item>
       <el-form-item label="解压到">
         <el-input v-model="ops.extractForm.dir">
@@ -187,7 +211,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { Scissor, CopyDocument, Picture, Document, Download, CircleCheckFilled, CircleCloseFilled, RemoveFilled, WarningFilled } from '@element-plus/icons-vue'
 import { formatFileSize } from '@/api/filesystem'
 import type { StatInfo } from '@/api/localFiles'
@@ -198,6 +222,15 @@ import { useIsMobile } from '@/utils/responsive'
 const props = defineProps<{ ops: LocalFileOps }>()
 
 const isMobile = useIsMobile()
+
+// 安装 pkg 弹窗里选封面图片
+const iconInput = ref<HTMLInputElement>()
+function onIconPicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (file) props.ops.pickInstallIcon(file)
+  input.value = '' // 同一张图再选一次也触发
+}
 // 已经在文件浏览弹窗里：不再套一层选目录弹窗（两层共用一个 store，会把外层的位置冲掉），路径手动填
 const inPicker = inject('inFilePicker', false)
 
@@ -226,6 +259,18 @@ function parentOf(path: string): string {
 </script>
 
 <style scoped lang="scss">
+.install-icon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.install-icon__img {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--el-border-color-lighter);
+}
 .clipboard-bar {
   display: flex;
   align-items: center;
@@ -284,6 +329,15 @@ function parentOf(path: string): string {
 
 .perm-octal {
   width: 72px;
+}
+
+/* 表单里只显示文字的一行（安装包、压缩包）：不带边距，和输入框行间隔一致 */
+.form-text {
+  min-width: 0;
+  color: var(--el-text-color-regular);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hash-name {

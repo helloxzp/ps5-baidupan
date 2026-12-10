@@ -21,39 +21,6 @@ use tracing::{debug, error, info, warn};
 /// 有活跃下载/上传任务的调度轮数；只增不减（两个调度器都会加）。PS5 版据此判断"正在传输"，传输期间阻止主机自动待机。
 pub static TRANSFER_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 同 TRANSFER_ROUNDS，只算读写 USB / 扩展盘（/mnt/usbN、/mnt/extN）的活动。待机时只为内置硬盘的任务
-/// 保持运行：12-09 待机中往 /mnt/ext1 下载，主机卡死在待机里十几个小时（ps5-library 同样只在内置硬盘上待机干活）
-pub static EXTERNAL_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub fn is_external(path: &std::path::Path) -> bool {
-    path.to_str().is_some_and(|s| s.starts_with("/mnt/usb") || s.starts_with("/mnt/ext"))
-}
-
-/// 读写 `path` 时调用：在外接盘上就记一次
-pub fn note_disk(path: &std::path::Path) {
-    if is_external(path) {
-        EXTERNAL_ROUNDS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// 主机正往待机走（电源状态不是 WORKING，或刚唤醒不到一分钟）：USB / 扩展盘的读写先停下等着，
-/// 不在主机睡下去的那几秒里碰外接盘。ps5.rs 的电源状态线程维护
-pub static POWER_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// `path` 在外接盘上，且主机正往待机走：这时外接盘上的任务要停下、关掉文件（待机时外接盘会断开，
-/// 唤醒时还开着它上面的文件会让主机卡死，12-10 实测）
-pub fn external_quiet(path: &std::path::Path) -> bool {
-    is_external(path) && POWER_QUIET.load(Ordering::Relaxed)
-}
-
-/// 主机醒着、`path` 所在的外接盘已经重新挂上能读：唤醒后外接盘要过一会儿才回来，回来前不恢复任务
-pub fn external_ready(path: &std::path::Path) -> bool {
-    if POWER_QUIET.load(Ordering::Relaxed) {
-        return false;
-    }
-    let root: std::path::PathBuf = path.components().take(3).collect(); // /mnt/ext1
-    std::fs::read_dir(root).is_ok()
-}
 
 /// 配置 server.standby_mode 的当前值：0 关闭、1 自动、2 永不休眠
 /// （PS5 版的待机保持线程读它，不碰异步的配置锁）

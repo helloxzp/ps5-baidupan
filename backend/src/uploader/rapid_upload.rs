@@ -65,7 +65,7 @@ impl RapidUploadChecker {
     fn calculate_hash_sync(path: &Path) -> Result<RapidUploadHash> {
         use std::fs::File;
 
-        let file = File::open(path).context(format!("无法打开文件: {:?}", path))?;
+        let file = File::open(crate::common::storage::io_path(path)).context(format!("无法打开文件: {:?}", path))?;
         let metadata = file.metadata().context("无法获取文件元数据")?;
         let file_size = metadata.len();
 
@@ -197,7 +197,7 @@ impl RapidUploadChecker {
     fn calculate_block_list_sync(path: &Path, vip_type: VipType) -> Result<String> {
         use std::fs::File;
 
-        let file = File::open(path).context(format!("无法打开文件: {:?}", path))?;
+        let file = File::open(crate::common::storage::io_path(path)).context(format!("无法打开文件: {:?}", path))?;
         let metadata = file.metadata().context("无法获取文件元数据")?;
         let file_size = metadata.len();
 

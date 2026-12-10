@@ -51,6 +51,11 @@ pub struct ExtractRequest {
     folder: Option<String>,
 }
 
+/// 是不是同一个压缩包：同一路径，或同目录下同一组分卷（解出的文件夹名相同）
+fn same_archive(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || (a.parent() == b.parent() && archive::folder_name(a) == archive::folder_name(b))
+}
+
 pub async fn start_extract(
     State(state): State<AppState>,
     axum::extract::Query(scope): axum::extract::Query<crate::server::handlers::local_files::Scope>,
@@ -82,6 +87,12 @@ pub async fn start_extract(
     let progress = Arc::new(Progress::default());
     {
         let mut jobs = JOBS.lock().unwrap();
+        // 同一个压缩包正在解压就不再开第二个（两个任务往同一处写会互相打架）。
+        // 分卷（.part01.rar / .part02.rar …）算同一个：同目录、解出的文件夹名相同
+        let busy = jobs.iter().any(|j| j.status == "running" && same_archive(std::path::Path::new(&j.archive), &path));
+        if busy {
+            return Json(ApiResponse::error(409, "这个压缩包正在解压，等它完成或先取消再解压".to_string()));
+        }
         jobs.insert(
             0,
             Job {
@@ -103,12 +114,15 @@ pub async fn start_extract(
     let job_id = id.clone();
     let password = req.password.filter(|p| !p.is_empty());
     tokio::task::spawn_blocking(move || {
+        // 读写用 io_path：M.2 上的压缩包和解压目标走原始挂载，待机能继续（standby_ok），
+        // 按内置盘处理（请求待机保持、待机继续解）。显示和比对仍用 path / dir（/mnt/ext1 视图）。
+        let (src, out) = (crate::common::storage::io_path(&path), crate::common::storage::io_path(&dir));
         // 不提优先级（不要 nice -20）：-20 下的大量磁盘读写两次赶上 PS5 死机，而解压主线程只用 ~20% CPU，提了也不快。
-        let mut result = archive::extract(&path, Some((&dir, &folder)), password.as_deref(), &progress);
-        // 主机待机时停下的：唤醒、外接盘回来后删掉解了一半的文件夹，从头再解（不在待机中途碰外接盘）
+        let mut result = archive::extract(&src, Some((&out, &folder)), password.as_deref(), &progress);
+        // 待机时停下的（待机不能继续的盘，如 USB）：唤醒、盘回来后删掉解了一半的文件夹，从头再解
         while matches!(result, Err(archive::Error::Standby)) && !progress.cancel_requested() {
             tracing::info!("解压因主机待机停下，等唤醒后重新解压: {}", path.display());
-            while !(crate::downloader::scheduler::external_ready(&path) && crate::downloader::scheduler::external_ready(&dir))
+            while !(crate::common::storage::ready(&src) && crate::common::storage::ready(&out))
                 && !progress.cancel_requested()
             {
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -124,12 +138,13 @@ pub async fn start_extract(
                 let _ = crate::filesystem::delete::delete(&dest);
             }
             progress.restart();
-            result = archive::extract(&path, Some((&dir, &folder)), password.as_deref(), &progress);
+            result = archive::extract(&src, Some((&out, &folder)), password.as_deref(), &progress);
         }
         let mut jobs = JOBS.lock().unwrap();
         let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else { return };
         match result {
             Ok(dest) => {
+                let dest = crate::common::storage::view_path(&dest);
                 tracing::info!("解压完成: {} -> {}", path.display(), dest.display());
                 job.status = "done";
                 job.dest = Some(dest.display().to_string());
@@ -149,7 +164,7 @@ pub async fn start_extract(
 pub fn busy(path: &std::path::Path) -> bool {
     let jobs = JOBS.lock().unwrap();
     jobs.iter().filter(|j| j.status == "running").any(|j| {
-        let dest = j.progress.dest.lock().unwrap().clone();
+        let dest = j.progress.dest.lock().unwrap().as_deref().map(crate::common::storage::view_path);
         std::path::Path::new(&j.archive).starts_with(path)
             || dest.is_some_and(|d| d.starts_with(path) || path.starts_with(&d))
     })
@@ -181,5 +196,42 @@ pub async fn cancel_job(Path(id): Path<String>) -> Json<ApiResponse<String>> {
             Json(ApiResponse::success("cancelling".to_string()))
         }
         None => Json(ApiResponse::error(404, "没有这个进行中的解压任务".to_string())),
+    }
+}
+
+#[cfg(test)]
+mod same_archive_tests {
+    use super::same_archive;
+    use std::path::Path;
+
+    #[test]
+    fn volumes_of_one_set_match() {
+        let p = |s: &str| Path::new(s).to_path_buf();
+        assert!(same_archive(&p("/d/G.part01.rar"), &p("/d/G.part01.rar")));
+        assert!(same_archive(&p("/d/G.part01.rar"), &p("/d/G.part02.rar")));
+        assert!(!same_archive(&p("/d/G.part01.rar"), &p("/e/G.part01.rar")));
+        assert!(!same_archive(&p("/d/G.part01.rar"), &p("/d/H.part01.rar")));
+        assert!(!same_archive(&p("/d/a.zip"), &p("/d/b.zip")));
+    }
+
+    /// 解压目标落在 /mnt/original_m2 时，前端用 /mnt/ext1 路径问"忙不忙"也要认得出
+    #[test]
+    fn busy_matches_view_path_of_m2_dest() {
+        use super::{busy, Job, JOBS};
+        let progress = std::sync::Arc::new(crate::archive::Progress::default());
+        *progress.dest.lock().unwrap() = Some("/mnt/original_m2/download/G".into());
+        JOBS.lock().unwrap().push(Job {
+            id: "busy-test".into(),
+            archive: "/mnt/ext1/download/G.part01.rar".into(),
+            status: "running",
+            dest: None,
+            error: None,
+            error_code: None,
+            progress,
+        });
+        assert!(busy(Path::new("/mnt/ext1/download/G/sub/file.bin")));
+        assert!(busy(Path::new("/mnt/ext1/download")));
+        assert!(!busy(Path::new("/mnt/ext1/other")));
+        JOBS.lock().unwrap().retain(|j| j.id != "busy-test");
     }
 }

@@ -702,8 +702,8 @@ impl DownloadManager {
         conflict_strategy: Option<crate::uploader::conflict::DownloadConflictStrategy>,
         owner_uid_override: Option<crate::auth::Uid>,
     ) -> Result<String> {
-        // M.2 扩展存储：落盘改到 /mnt/original_m2，待机继续下载（见 common::storage）
-        let local_path = crate::common::storage::m2_physical(&local_path);
+        // 落盘用读写路径（M.2 上会落到待机不卸的原始挂载，见 common::storage::io_path）
+        let local_path = crate::common::storage::io_path(&local_path);
         // effective_uid 在 task 创建前就确定：
         // task / 持久化 / Created event 全部用 effective_uid，根除事后 override 竞态。
         let effective_uid = owner_uid_override.unwrap_or(self.owner_uid);
@@ -819,7 +819,7 @@ impl DownloadManager {
             task_id: task_id.clone(),
             fs_id,
             remote_path,
-            local_path: crate::common::storage::m2_view(&final_local_path).to_string_lossy().to_string(),
+            local_path: crate::common::storage::view_path(&final_local_path).to_string_lossy().to_string(),
             total_size,
             group_id,
             is_backup: false,
@@ -5473,6 +5473,49 @@ impl DownloadManager {
         info!("任务 {} 已触发取消令牌", task_id);
     }
 
+    /// 重新下载一个已完成的任务（文件损坏、想重下某个分卷时用），返回新任务 id。
+    ///
+    /// 只删掉本地这个文件，再新建一个普通下载任务下到原位置；旧任务记录（包括文件夹详情、
+    /// 文件夹完成数）一概不动。旧任务在内存或只在历史库里都行（重启后已完成的任务只在历史库）。
+    pub async fn redownload_task(&self, task_id: &str) -> Result<String> {
+        let (fs_id, remote_path, local_path, size, owner) = match self.tasks.read().await.get(task_id).cloned() {
+            Some(task) => {
+                let t = task.lock().await;
+                if t.status != TaskStatus::Completed {
+                    anyhow::bail!("只有已完成的任务能重新下载");
+                }
+                (t.fs_id, t.remote_path.clone(), t.local_path.clone(), t.total_size, t.owner_uid)
+            }
+            None => {
+                let pm = self.persistence_manager.as_ref().context("任务不存在")?;
+                let m = pm.lock().await.get_history_task(task_id).context("任务不存在")?;
+                if m.status != Some(crate::persistence::types::TaskPersistenceStatus::Completed) {
+                    anyhow::bail!("只有已完成的任务能重新下载");
+                }
+                (
+                    m.fs_id.context("任务记录缺少文件 ID")?,
+                    m.remote_path.context("任务记录缺少网盘路径")?,
+                    m.local_path.context("任务记录缺少本地路径")?,
+                    m.file_size.unwrap_or(0),
+                    m.owner_uid.map(crate::auth::Uid::new).unwrap_or(self.owner_uid),
+                )
+            }
+        };
+        let local_path = crate::common::storage::io_path(&local_path); // 历史记录里可能还是 /mnt/ext1
+        match tokio::fs::remove_file(&local_path).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(anyhow::anyhow!("删除本地文件失败: {}", crate::common::zh_err(&e)));
+            }
+            _ => {}
+        }
+        let dir = local_path.parent().context("本地路径无效")?.to_path_buf();
+        let name = local_path.file_name().context("本地路径无效")?.to_string_lossy().to_string();
+        let new_id = self.create_task_with_dir_and_owner(fs_id, remote_path, name, size, &dir, None, owner).await?;
+        self.start_task(&new_id).await?;
+        info!("重新下载: {} -> 新任务 {}", task_id, new_id);
+        Ok(new_id)
+    }
+
     pub async fn delete_task(&self, task_id: &str, delete_file: bool) -> Result<()> {
         // 🔥 在删除前获取 group_id、is_backup 和活跃状态（用于事件通知和计数）
         // 同时取真实 owner_uid（共享 manager 下 self.owner_uid 不可靠）
@@ -6503,7 +6546,7 @@ impl DownloadManager {
             task_id: task_id.clone(),
             fs_id,
             remote_path,
-            local_path: crate::common::storage::m2_view(&final_local_path).to_string_lossy().to_string(),
+            local_path: crate::common::storage::view_path(&final_local_path).to_string_lossy().to_string(),
             total_size,
             group_id: None,
             is_backup: true,
@@ -7731,7 +7774,10 @@ impl DownloadManager {
     ///
     /// # Returns
     /// 恢复的任务 ID
-    pub async fn restore_task(&self, recovery_info: DownloadRecoveryInfo) -> Result<String> {
+    pub async fn restore_task(&self, mut recovery_info: DownloadRecoveryInfo) -> Result<String> {
+        // 下载任务一律存读写路径（见 common::storage）：旧版本建的任务这里还是 /mnt/ext1，转过来；
+        // 两个路径是同一批文件，下了一半的临时文件照样续传
+        recovery_info.local_path = crate::common::storage::io_path(&recovery_info.local_path);
         let task_id = recovery_info.task_id.clone();
 
         // 检查任务是否已存在
@@ -8718,6 +8764,40 @@ mod tests {
         manager.delete_task(&id, true).await.unwrap();
         assert_eq!(manager.active_task_count(), 0);
         assert_eq!(manager.task_slot_pool.available_slots().await, free_before);
+    }
+
+    #[tokio::test]
+    async fn test_redownload_completed_subtask() {
+        let dir = TempDir::new().unwrap();
+        let manager = DownloadManager::new(create_mock_user_auth(), dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let file = dir.path().join("g/a.part01.rar");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"old").unwrap();
+        let mut task = DownloadTask::new_with_group(
+            42, "/g/a.part01.rar".into(), file.clone(), 3, "folder-1".into(), "/g".into(), "a.part01.rar".into(), Uid::default(),
+        );
+        task.status = TaskStatus::Completed;
+        let old_id = task.id.clone();
+        manager.insert_task_for_test(task).await;
+
+        let new_id = manager.redownload_task(&old_id).await.unwrap();
+        assert_ne!(new_id, old_id);
+        // 旧任务（文件夹详情里那一行）不动，只删本地文件
+        assert!(manager.has_task_in_memory(&old_id).await);
+        assert!(!file.exists(), "旧文件应删除");
+        // 新任务是普通任务，下到原位置
+        let t = manager.tasks.read().await.get(&new_id).cloned().unwrap();
+        let t = t.lock().await;
+        assert_eq!(t.fs_id, 42);
+        assert_eq!(t.group_id, None);
+        assert_eq!(t.local_path, file);
+        assert_ne!(t.status, TaskStatus::Completed);
+        drop(t);
+
+        // 没完成的任务不能重新下载
+        assert!(manager.redownload_task(&new_id).await.is_err());
     }
 
     #[tokio::test]

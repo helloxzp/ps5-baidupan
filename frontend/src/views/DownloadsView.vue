@@ -480,6 +480,10 @@
                 <span v-if="row.status === 'downloading'" class="speed-text">
                   {{ formatSpeed(row.speed) }}
                 </span>
+                <el-button v-else-if="row.status === 'completed'" type="primary" plain size="small" @click="handleRedownload(row)">
+                  <el-icon><Refresh/></el-icon>
+                  重新下载
+                </el-button>
                 <span v-else class="placeholder-text">-</span>
               </template>
             </el-table-column>
@@ -518,6 +522,7 @@ import {
   getFolderSkippedFiles,
   pauseDownload,
   resumeDownload,
+  redownloadTask,
   deleteDownload,
   pauseFolderDownload,
   resumeFolderDownload,
@@ -991,6 +996,26 @@ async function handlePause(item: DownloadItemFromBackend) {
 }
 
 // 恢复任务（文件或文件夹）
+// 文件夹详情里重新下载一个已完成的子任务（例如某个分卷损坏）
+async function handleRedownload(task: { id?: string; local_path?: string }) {
+  const name = (task.local_path || '').split('/').pop() || '这个文件'
+  try {
+    await ElMessageBox.confirm(`重新下载「${name}」？本地已下载的文件会先删除。`, '重新下载', {
+      confirmButtonText: '重新下载', cancelButtonText: '取消', type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    await redownloadTask(task.id!)
+    ElMessage.success('已开始重新下载')
+    // 列表靠推送更新（删旧行、加新行）；推送断开时手动拉一次
+    if (!wsConnected.value) refreshFolderDetail()
+  } catch {
+    // 错误信息已由请求层弹出
+  }
+}
+
 async function handleResume(item: DownloadItemFromBackend) {
   try {
     if (item.type === 'folder') {

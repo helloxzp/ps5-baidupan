@@ -158,7 +158,7 @@ pub(crate) async fn download_dir(state: &AppState) -> std::path::PathBuf {
 /// 删除、改名、改权限作用在链接本身而不是它指向的地方。
 /// 下载任务落在 /mnt/original_m2（M.2 原始挂载，待机不卸）时，先映射回 /mnt/ext1 视图再判断。
 pub(crate) async fn resolve(state: &AppState, path: &str, all: bool) -> Option<std::path::PathBuf> {
-    let p = &crate::common::storage::m2_view(std::path::Path::new(path));
+    let p = &crate::common::storage::view_path(std::path::Path::new(path));
     if all {
         let clean = p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
         return (clean && p.symlink_metadata().is_ok()).then(|| p.to_path_buf());
@@ -278,7 +278,8 @@ pub async fn download_local_file(
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // 每次读 4 MB（默认 64 KB）：PS5 上每次读开销大，少读几次。实测 Wi-Fi 下速度不变（卡在网络），有线网时才可能有差别
-    match tower_http::services::ServeFile::new(&path).with_buf_chunk_size(4 << 20).try_call(req).await {
+    // 用读写路径打开：M.2 上的文件从原始挂载读，句柄不挂在待机会卸掉的沙盒上（见 common::storage::io_path）
+    match tower_http::services::ServeFile::new(crate::common::storage::io_path(&path)).with_buf_chunk_size(4 << 20).try_call(req).await {
         Ok(resp) if query.inline => resp.map(axum::body::Body::new),
         Ok(mut resp) => {
             let disposition = format!("attachment; filename*=UTF-8''{}", urlencoding::encode(&name));
@@ -325,6 +326,8 @@ pub async fn upload_local_file(
     }
     let temp = dir.join(format!("{name}.uploading"));
     info!("上传本地文件: {}", target.display());
+    // 读写用 io_path（M.2 走原始挂载，待机能继续）；返回给页面的仍是 target（/mnt/ext1 视图）
+    let (temp, target_io) = (crate::common::storage::io_path(&temp), crate::common::storage::io_path(&target));
 
     let result: std::io::Result<u64> = async {
         // 网络上一块只有十几 KB，攒满 4 MB 才写一次盘：PS5 上每次写盘开销大（下载那边也是每次读 4 MB）
@@ -333,14 +336,14 @@ pub async fn upload_local_file(
         let mut written = 0u64;
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(std::io::Error::other)?;
-            if crate::downloader::scheduler::external_quiet(&temp) {
+            if crate::common::storage::must_stop(&temp) {
                 return Err(std::io::Error::other("主机进入待机，上传已中断，唤醒后请重新上传"));
             }
             file.write_all(&chunk).await?;
             written += chunk.len() as u64;
             // 上传期间同样阻止主机自动待机
             crate::downloader::scheduler::TRANSFER_ROUNDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            crate::downloader::scheduler::note_disk(&temp);
+            crate::common::storage::note_io(&temp);
         }
         file.flush().await?;
         Ok(written)
@@ -348,7 +351,7 @@ pub async fn upload_local_file(
     .await;
 
     match result {
-        Ok(n) => match crate::filesystem::ops::rename_path(&temp, &target) {
+        Ok(n) => match crate::filesystem::ops::rename_path(&temp, &target_io) {
             Ok(()) => {
                 info!("上传完成: {} ({} 字节)", target.display(), n);
                 Json(ApiResponse::success(target.display().to_string()))

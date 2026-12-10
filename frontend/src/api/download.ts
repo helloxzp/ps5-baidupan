@@ -101,6 +101,13 @@ export async function resumeDownload(taskId: string): Promise<string> {
 }
 
 /**
+ * 重新下载已完成的任务：删掉本地文件从头再下，返回新任务 ID
+ */
+export async function redownloadTask(taskId: string): Promise<string> {
+  return apiClient.post(`/downloads/${taskId}/redownload`)
+}
+
+/**
  * 删除下载任务
  * @param taskId 任务ID
  * @param deleteFile 是否删除本地文件

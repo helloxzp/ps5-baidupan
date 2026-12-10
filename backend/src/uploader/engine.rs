@@ -528,7 +528,7 @@ async fn read_chunk_data_standalone(local_path: &Path, chunk: &UploadChunk) -> R
 
     tokio::task::spawn_blocking(move || {
         let mut file =
-            std::fs::File::open(&local_path).context(format!("无法打开文件: {:?}", local_path))?;
+            std::fs::File::open(crate::common::storage::io_path(&local_path)).context(format!("无法打开文件: {:?}", local_path))?;
         file.seek(SeekFrom::Start(start))?;
 
         let mut buffer = vec![0u8; size];

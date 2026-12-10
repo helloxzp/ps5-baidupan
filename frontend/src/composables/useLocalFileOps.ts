@@ -222,19 +222,37 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
   // ===== 安装 pkg 到本机 =====
   const installing = ref('')
 
-  async function handleInstall(row: FileEntry) {
-    try {
-      await ElMessageBox.confirm(
-          `把「${row.name}」安装到这台 PS5？安装由主机在后台进行，完成前请不要关闭本程序。`,
-          '安装到本机',
-          { confirmButtonText: '安装', cancelButtonText: '取消', type: 'info' },
-      )
-    } catch {
+  // 安装 pkg：名称和封面都可选，留空就不改（卡片照常用文件名、系统默认图）
+  const installForm = reactive({ visible: false, path: '', fileName: '', name: '', icon: '', iconName: '' })
+
+  function handleInstall(row: FileEntry) {
+    Object.assign(installForm, { visible: true, path: row.path, fileName: row.name, name: '', icon: '', iconName: '' })
+  }
+
+  /** 选封面：只收 PNG / JPG，不超过 1 MB，读成 data URL 预览并随安装请求发出 */
+  function pickInstallIcon(file: File) {
+    if (!/^image\/(png|jpeg)$/.test(file.type)) {
+      ElMessage.error('封面只支持 PNG 或 JPG 图片')
       return
     }
-    installing.value = row.path
+    if (file.size > 1024 * 1024) {
+      ElMessage.error('封面图片不能超过 1 MB')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      installForm.icon = String(reader.result || '')
+      installForm.iconName = file.name
+    }
+    reader.readAsDataURL(file)
+  }
+
+  async function submitInstall() {
+    const { path, name, icon } = installForm
+    installForm.visible = false
+    installing.value = path
     try {
-      ElMessage.success(await api(() => installPkg(row.path)))
+      ElMessage.success(await api(() => installPkg(path, name.trim() || undefined, icon || undefined)))
       tasks.watchInstalls()
     } catch (error: any) {
       ElMessage.error({ message: error.message || '安装失败', duration: 8000 })
@@ -449,6 +467,7 @@ export function useLocalFileOps(opts: LocalFileOpsOptions) {
     readOnly, canModify, menuItems, run, download, confirmDelete, mkdir, upload, pickUpload, drop,
     clipboard, clipboardLabel, setClipboard, paste,
     extracting, extractLabel, installing, handleExtract, extractForm, submitExtract,
+    installForm, pickInstallIcon, submitInstall,
     jobPercent,
     preview, zipForm, submitZip, hashView, openHash, onHashClosed, copyText, attr, bitsToOctal, octalToBits, saveMode,
   })

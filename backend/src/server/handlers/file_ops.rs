@@ -119,8 +119,8 @@ struct Progress {
     done: AtomicU64,
     total: AtomicU64,
     cancel: AtomicBool,
-    /// 涉及 USB / 扩展盘：主机往待机走时停下（见 downloader::scheduler::external_quiet）
-    external: bool,
+    /// 涉及待机时不能继续的盘（见 common::storage::standby_ok）：主机往待机走时停下
+    stop_on_standby: bool,
 }
 
 impl Progress {
@@ -130,15 +130,21 @@ impl Progress {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消"));
         }
-        if self.external && crate::downloader::scheduler::POWER_QUIET.load(Ordering::Relaxed) {
+        if self.stop_on_standby && crate::common::storage::POWER_QUIET.load(Ordering::Relaxed) {
             return Err(io::Error::other("主机进入待机，已停止，唤醒后请重新操作"));
         }
         Ok(())
     }
 }
 
-fn ext(p: &std::path::Path) -> bool {
-    crate::downloader::scheduler::is_external(p)
+/// 读写用的路径（M.2 走原始挂载，见 common::storage::io_path）
+fn io(p: &Path) -> PathBuf {
+    crate::common::storage::io_path(p)
+}
+
+/// 这些路径里有待机时不能继续的，任务就要在待机前停下
+fn stops(paths: &[&Path]) -> bool {
+    paths.iter().any(|p| !crate::common::storage::standby_ok(p))
 }
 
 // ponytail: 进程内任务列表，重启即清空，只留最近 20 个（同解压任务）
@@ -159,11 +165,11 @@ pub struct JobView {
 fn spawn_job(
     kind: &'static str,
     title: String,
-    external: bool,
+    stop_on_standby: bool,
     work: impl FnOnce(&Progress) -> io::Result<String> + Send + 'static,
 ) -> String {
     let id = uuid::Uuid::new_v4().to_string();
-    let progress = Arc::new(Progress { external, ..Default::default() });
+    let progress = Arc::new(Progress { stop_on_standby, ..Default::default() });
     {
         let mut jobs = JOBS.lock().unwrap();
         jobs.insert(0, Job { id: id.clone(), kind, title, status: "running", result: None, error: None, progress: progress.clone() });
@@ -242,11 +248,13 @@ pub async fn hash(State(state): State<AppState>, Query(scope): Query<Scope>, Jso
     let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     #[cfg(feature = "archive")]
     if kind == "verify" {
-        return Json(ApiResponse::success(spawn_job(kind, title, ext(&path), move |p| {
+        let (stop, path) = (stops(&[&path]), io(&path));
+        return Json(ApiResponse::success(spawn_job(kind, title, stop, move |p| {
             crate::archive::verify(&path, &|t| p.total.store(t, Ordering::Relaxed), &|n| p.add(n))
         })));
     }
-    Json(ApiResponse::success(spawn_job(kind, title, ext(&path), move |p| hash_file(&path, kind, p))))
+    let (stop, path) = (stops(&[&path]), io(&path));
+    Json(ApiResponse::success(spawn_job(kind, title, stop, move |p| hash_file(&path, kind, p))))
 }
 
 fn hash_file(path: &Path, kind: &str, p: &Progress) -> io::Result<String> {
@@ -349,12 +357,13 @@ pub async fn paste(State(state): State<AppState>, Query(scope): Query<Scope>, Js
         [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         many => format!("{} 项", many.len()),
     };
-    let external = ext(&dest) || sources.iter().any(|s| ext(s));
-    Json(ApiResponse::success(spawn_job(mode, title, external, move |p| paste_all(&sources, &dest, mode == "move", overwrite, p))))
+    let stop = stops(&[&dest]) || sources.iter().any(|s| stops(&[s]));
+    Json(ApiResponse::success(spawn_job(mode, title, stop, move |p| paste_all(&sources, &dest, mode == "move", overwrite, p))))
 }
 
 fn paste_all(sources: &[PathBuf], dest: &Path, moving: bool, overwrite: bool, p: &Progress) -> io::Result<String> {
-    crate::filesystem::ops::copy_or_move(sources, dest, moving, overwrite, |t| p.total.store(t, Ordering::Relaxed), &|n| p.add(n))?;
+    let sources: Vec<PathBuf> = sources.iter().map(|s| io(s)).collect();
+    crate::filesystem::ops::copy_or_move(&sources, &io(dest), moving, overwrite, |t| p.total.store(t, Ordering::Relaxed), &|n| p.add(n))?;
     Ok(dest.display().to_string())
 }
 
@@ -399,10 +408,14 @@ pub async fn compress(State(state): State<AppState>, Query(scope): Query<Scope>,
         other => return err(400, format!("未知压缩级别: {other}")),
     };
     let title = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Json(ApiResponse::success(spawn_job("zip", title, ext(&src) || ext(&dest), move |p| {
-        zip_tree(&src, &dest, level, p).inspect_err(|_| {
-            let _ = crate::filesystem::delete::delete_file(&dest); // 失败或取消：删掉半截的压缩包
-        })
+    let stop = stops(&[&src, &dest]);
+    let (src, dest_io) = (io(&src), io(&dest));
+    Json(ApiResponse::success(spawn_job("zip", title, stop, move |p| {
+        zip_tree(&src, &dest_io, level, p)
+            .map(|_| dest.display().to_string())
+            .inspect_err(|_| {
+                let _ = crate::filesystem::delete::delete_file(&dest_io); // 失败或取消：删掉半截的压缩包
+            })
     })))
 }
 

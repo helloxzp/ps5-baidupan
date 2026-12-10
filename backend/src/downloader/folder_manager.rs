@@ -1750,8 +1750,11 @@ impl FolderDownloadManager {
                                 //    启动路径，将来新增第 N 条也不会复发。
                                 folder.mark_fs_id_completed(fs_id);
                                 folder.subtask_retry_counts.remove(&task_id);
-                                folder.completed_count += 1;
-                                folder.completed_downloaded_size += file_size;
+                                // 保险：扫描完以后完成数不超过总文件数（账若已乱，至少不显示 20/19）
+                                if !(folder.scan_completed && folder.completed_count >= folder.total_files) {
+                                    folder.completed_count += 1;
+                                    folder.completed_downloaded_size += file_size;
+                                }
                                 // 如果之前失败过（retry→success），从 failed 中移除
                                 //
                                 // 🔥 必须按 fs_id 抵消：判死的那个任务可能是**同一文件的
@@ -2685,8 +2688,8 @@ impl FolderDownloadManager {
         owner_uid: crate::auth::Uid,
         backup_config_id: Option<String>,
     ) -> Result<String> {
-        // M.2 扩展存储：落盘改到 /mnt/original_m2，待机继续下载（见 common::storage）
-        let local_root = crate::common::storage::m2_physical(&local_root);
+        // 落盘用读写路径（M.2 上会落到待机不卸的原始挂载，见 common::storage::io_path）
+        let local_root = crate::common::storage::io_path(&local_root);
         let mut folder = FolderDownload::new(remote_path.clone(), local_root);
         let folder_id = folder.id.clone();
 
@@ -2863,7 +2866,7 @@ impl FolderDownloadManager {
                         folder_id: folder_id.clone(),
                         name: folder.name.clone(),
                         remote_root: folder.remote_root.clone(),
-                        local_root: crate::common::storage::m2_view(&folder.local_root).to_string_lossy().to_string(),
+                        local_root: crate::common::storage::view_path(&folder.local_root).to_string_lossy().to_string(),
 
                         owner_uid: Some(folder.owner_uid.raw()),
                     })

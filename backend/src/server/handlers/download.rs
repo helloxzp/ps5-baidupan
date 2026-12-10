@@ -340,6 +340,24 @@ pub async fn resume_download(
     }
 }
 
+/// POST /api/v1/downloads/:id/redownload
+/// 重新下载已完成的任务（删掉本地文件，从头再下），返回新任务 id
+pub async fn redownload(
+    State(app_state): State<AppState>,
+    Path(task_id): Path<String>,
+) -> Result<Json<ApiResponse<String>>, StatusCode> {
+    let Some((_owner, dm)) = app_state.find_download_manager_for_task(&task_id).await else {
+        return Ok(Json(ApiResponse::error(404, "任务不存在".to_string())));
+    };
+    match dm.redownload_task(&task_id).await {
+        Ok(new_id) => Ok(Json(ApiResponse::success(new_id))),
+        Err(e) => {
+            warn!("重新下载失败 {}: {:#}", task_id, e);
+            Ok(Json(ApiResponse::error(409, format!("{:#}", e))))
+        }
+    }
+}
+
 /// DELETE /api/v1/downloads/:id
 /// 删除下载任务（多账号路由）
 #[derive(Debug, Deserialize)]

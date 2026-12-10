@@ -145,12 +145,14 @@ impl FolderPersisted {
             id: self.id.clone(),
             name: self.name.clone(),
             remote_root: self.remote_root.clone(),
-            local_root: self.local_root.clone(),
+            // 下载一律存读写路径（见 common::storage），旧版本存的 /mnt/ext1 这里转过来
+            local_root: crate::common::storage::io_path(&self.local_root),
             status: self.status.clone(),
             total_files: self.total_files,
             total_size: self.total_size,
             created_count: self.created_count,
-            completed_count: self.completed_count,
+            // 扫描完以后完成数不超过总文件数（修正旧版本重新下载多记的那一次）
+            completed_count: if self.scan_completed { self.completed_count.min(self.total_files) } else { self.completed_count },
             downloaded_size: self.downloaded_size,
             pending_files: self.pending_files.clone(),
             scan_completed: self.scan_completed,

@@ -152,7 +152,7 @@ impl EncryptionService {
         input_path: &Path,
         output_path: &Path,
     ) -> Result<EncryptionMetadata> {
-        let input_file = std::fs::File::open(input_path)?;
+        let input_file = std::fs::File::open(crate::common::storage::io_path(input_path))?;
         let file_size = input_file.metadata()?.len();
         let total_chunks = (file_size as usize).div_ceil(DEFAULT_CHUNK_SIZE) as u32;
 
@@ -233,7 +233,7 @@ impl EncryptionService {
     where
         F: Fn(u64, u64),
     {
-        let input_file = std::fs::File::open(input_path)?;
+        let input_file = std::fs::File::open(crate::common::storage::io_path(input_path))?;
         let file_size = input_file.metadata()?.len();
         let total_chunks = (file_size as usize).div_ceil(DEFAULT_CHUNK_SIZE) as u32;
 
@@ -338,7 +338,7 @@ impl EncryptionService {
         if is_cancelled() {
             return Err(anyhow!("Decryption cancelled"));
         }
-        let mut input_file = BufReader::new(std::fs::File::open(input_path)?);
+        let mut input_file = BufReader::new(std::fs::File::open(crate::common::storage::io_path(input_path))?);
 
         // 读取魔数
         let mut magic = [0u8; 6];
@@ -439,7 +439,7 @@ impl EncryptionService {
 
     /// 解密文件
     pub fn decrypt_file(&self, input_path: &Path, output_path: &Path) -> Result<u64> {
-        let mut input_file = BufReader::new(std::fs::File::open(input_path)?);
+        let mut input_file = BufReader::new(std::fs::File::open(crate::common::storage::io_path(input_path))?);
 
         // 读取魔数
         let mut magic = [0u8; 6];
@@ -518,7 +518,7 @@ impl EncryptionService {
 
     /// 检查文件是否为加密文件
     pub fn is_encrypted_file(path: &Path) -> Result<bool> {
-        let mut file = std::fs::File::open(path)?;
+        let mut file = std::fs::File::open(crate::common::storage::io_path(path))?;
         let mut magic = [0u8; 6];
 
         if file.read_exact(&mut magic).is_err() {
@@ -531,7 +531,7 @@ impl EncryptionService {
     /// 获取加密文件的格式版本
     /// 返回 None 如果不是加密文件，Some(1) 表示新格式
     pub fn get_encryption_version(path: &Path) -> Result<Option<u8>> {
-        let mut file = std::fs::File::open(path)?;
+        let mut file = std::fs::File::open(crate::common::storage::io_path(path))?;
         let mut magic = [0u8; 6];
 
         if file.read_exact(&mut magic).is_err() {
@@ -547,7 +547,7 @@ impl EncryptionService {
 
     /// 获取加密文件信息（版本、原始大小）
     pub fn get_encrypted_file_info(path: &Path) -> Result<Option<(u8, u64)>> {
-        let mut file = BufReader::new(std::fs::File::open(path)?);
+        let mut file = BufReader::new(std::fs::File::open(crate::common::storage::io_path(path))?);
         let mut magic = [0u8; 6];
 
         if file.read_exact(&mut magic).is_err() {
@@ -727,7 +727,7 @@ impl StreamingEncryptionService {
         use tokio::fs::File;
         use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 
-        let input_file = File::open(input_path).await?;
+        let input_file = File::open(crate::common::storage::io_path(input_path)).await?;
         let file_size = input_file.metadata().await?.len();
         let total_chunks = (file_size as usize).div_ceil(self.chunk_size) as u32;
 
@@ -811,7 +811,7 @@ impl StreamingEncryptionService {
         use tokio::fs::File;
         use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 
-        let input_file = File::open(input_path).await?;
+        let input_file = File::open(crate::common::storage::io_path(input_path)).await?;
         let mut reader = BufReader::new(input_file);
 
         // 读取魔数
@@ -900,7 +900,7 @@ impl StreamingEncryptionService {
         use tokio::fs::File;
         use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 
-        let input_file = File::open(input_path).await?;
+        let input_file = File::open(crate::common::storage::io_path(input_path)).await?;
         let file_size = input_file.metadata().await?.len();
         let total_chunks = (file_size as usize).div_ceil(self.chunk_size) as u32;
 
@@ -996,7 +996,7 @@ impl StreamingEncryptionService {
         use tokio::fs::File;
         use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 
-        let input_file = File::open(input_path).await?;
+        let input_file = File::open(crate::common::storage::io_path(input_path)).await?;
         let mut reader = BufReader::new(input_file);
 
         // 读取魔数

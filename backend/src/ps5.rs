@@ -258,9 +258,9 @@ extern "C" {
 }
 
 /// 每 2 秒看一次电源状态，维护 POWER_QUIET：待机的那两种状态、或刚唤醒不到一分钟时为真，
-/// 外接盘上的任务据此停下 / 等外接盘回来再恢复
+/// 待机时不能继续的任务据此停下 / 等盘回来再恢复（见 common::storage::must_stop / ready）
 fn watch_power() {
-    use baidu_netdisk_rust::downloader::scheduler::POWER_QUIET;
+    use baidu_netdisk_rust::common::storage::POWER_QUIET;
     use std::time::{Duration, Instant, SystemTime};
     std::thread::spawn(|| {
         let (mut mono_prev, mut real_prev) = (Instant::now(), SystemTime::now());
@@ -346,12 +346,13 @@ fn keep_awake_while_transferring() {
     use std::time::{Duration, Instant};
     // 两个名字轮换：续一个请求时另一个仍然有效，中间不会断档
     const NAMES: [&std::ffi::CStr; 2] = [c"baidu-ps5 A", c"baidu-ps5 B"];
-    use baidu_netdisk_rust::downloader::scheduler::{EXTERNAL_ROUNDS, TRANSFER_ROUNDS};
+    use baidu_netdisk_rust::common::storage::NO_STANDBY_ROUNDS;
+    use baidu_netdisk_rust::downloader::scheduler::TRANSFER_ROUNDS;
     let rounds = &TRANSFER_ROUNDS;
     std::thread::spawn(move || {
         let mut last = rounds.load(Ordering::Relaxed);
         let mut last_change = Instant::now() - Duration::from_secs(3600);
-        let mut last_ext = EXTERNAL_ROUNDS.load(Ordering::Relaxed);
+        let mut last_ext = NO_STANDBY_ROUNDS.load(Ordering::Relaxed);
         let mut last_ext_change = Instant::now() - Duration::from_secs(3600);
         let mut last_tick = Instant::now() - Duration::from_secs(3600);
         let mut last_keep = Instant::now() - Duration::from_secs(3600);
@@ -364,14 +365,15 @@ fn keep_awake_while_transferring() {
                 last = now;
                 last_change = Instant::now();
             }
-            let ext = EXTERNAL_ROUNDS.load(Ordering::Relaxed);
+            let ext = NO_STANDBY_ROUNDS.load(Ordering::Relaxed);
             if ext != last_ext {
                 last_ext = ext;
                 last_ext_change = Instant::now();
             }
             // 30 秒内有过传输进度就算在传输
             let busy = last_change.elapsed() < Duration::from_secs(30);
-            // 30 秒内读写过 USB / 扩展盘：待机时不保持运行，让主机照常睡下（进程冻住，唤醒后接着传）
+            // 30 秒内读写过待机时不能继续的盘（见 common::storage::standby_ok）：不请求待机保持，
+            // 让主机照常睡下（这些任务已在待机前停下，唤醒后接着传）
             let external = last_ext_change.elapsed() < Duration::from_secs(30);
             if busy {
                 if last_tick.elapsed() >= Duration::from_secs(30) {
@@ -379,7 +381,7 @@ fn keep_awake_while_transferring() {
                     unsafe { sceSystemServicePowerTick() }; // 阻止自动待机
                 }
             }
-            // 待机休眠模式：永不休眠 = 一直续请求；自动 = 有任务时续；两种都不为 USB / 扩展盘续。不再续后请求自己过期，主机照常睡下
+            // 待机休眠模式：永不休眠 = 一直续请求；自动 = 有任务时续；两种都不为待机时不能继续的盘（见 common::storage::standby_ok）续。不再续后请求自己过期，主机照常睡下
             let keep = match baidu_netdisk_rust::downloader::scheduler::STANDBY_MODE.load(Ordering::Relaxed) {
                 2 => !external,
                 1 => busy && !external,

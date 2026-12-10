@@ -1701,7 +1701,7 @@ async fn read_chunk_data(local_path: &std::path::Path, chunk: &UploadChunk) -> R
     let size = (chunk.range.end - chunk.range.start) as usize;
 
     tokio::task::spawn_blocking(move || {
-        let mut file = std::fs::File::open(&local_path)
+        let mut file = std::fs::File::open(crate::common::storage::io_path(&local_path))
             .map_err(|e| anyhow::anyhow!("无法打开文件 {:?}: {}", local_path, e))?;
         file.seek(SeekFrom::Start(start))?;
 

@@ -448,6 +448,7 @@ async fn run() -> anyhow::Result<()> {
         .route("/downloads/{id}", get(handlers::get_download))
         .route("/downloads/{id}/pause", post(handlers::pause_download))
         .route("/downloads/{id}/resume", post(handlers::resume_download))
+        .route("/downloads/{id}/redownload", post(handlers::download::redownload))
         .route("/downloads/{id}", delete(handlers::delete_download))
         .route(
             "/downloads/clear/completed",
@@ -910,7 +911,9 @@ async fn run() -> anyhow::Result<()> {
         ;
     // 给系统安装服务读 pkg 文件（令牌即凭证，不走 Web 认证）
     #[cfg(feature = "ps5")]
-    let app = app.route("/pkg-serve/{file}", get(handlers::pkg::serve_pkg));
+    let app = app
+        .route("/pkg-serve/{file}", get(handlers::pkg::serve_pkg))
+        .route("/pkg-icon/{file}", get(handlers::pkg::serve_icon));
     // The PS5 payload serves the web UI from memory; elsewhere it comes from disk.
     #[cfg(feature = "ps5")]
     let app = app.fallback(ps5::serve_frontend);
@@ -973,12 +976,12 @@ async fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 主机往待机走时（POWER_QUIET），把读写 USB / 扩展盘的下载、上传真正暂停（关掉文件和连接）：待机时外接盘
-/// 会断开，唤醒时还开着它上面的文件会让主机卡死（12-10 黑匣子 + vshlog 实测）。唤醒、外接盘重新挂上能读
-/// 之后，再恢复这些任务。只动这里暂停的，用户自己暂停的不碰。内置硬盘上的任务照常进行。
+/// 主机往待机走时（POWER_QUIET），把待机时不能继续的下载、上传（common::storage::standby_ok 为假，如 USB 盘）
+/// 真正暂停（关掉文件和连接）：开着这些盘上的文件进待机会让主机唤醒卡死（12-10 实测）。唤醒、盘重新挂上能读
+/// 之后，再恢复这些任务。只动这里暂停的，用户自己暂停的不碰。能继续的（内置盘、M.2）照常进行。
 #[cfg(feature = "ps5")]
 async fn standby_guard(state: AppState) {
-    use baidu_netdisk_rust::downloader::scheduler::{external_ready, is_external, POWER_QUIET};
+    use baidu_netdisk_rust::common::storage::{ready, standby_ok, POWER_QUIET};
     use baidu_netdisk_rust::downloader::TaskStatus;
     use baidu_netdisk_rust::uploader::task::UploadTaskStatus;
     use std::path::PathBuf;
@@ -990,8 +993,8 @@ async fn standby_guard(state: AppState) {
         if POWER_QUIET.load(std::sync::atomic::Ordering::Relaxed) {
             for (_, dm) in state.list_download_managers() {
                 for t in dm.get_all_tasks().await {
-                    if t.status == TaskStatus::Downloading && is_external(&t.local_path) && dm.pause_task(&t.id, true).await.is_ok() {
-                        info!("主机进入待机，暂停外接盘上的下载: {}", t.local_path.display());
+                    if t.status == TaskStatus::Downloading && !standby_ok(&t.local_path) && dm.pause_task(&t.id, true).await.is_ok() {
+                        info!("主机进入待机，暂停待机时不能继续的下载: {}", t.local_path.display());
                         downloads.push((t.id, t.local_path));
                     }
                 }
@@ -999,16 +1002,16 @@ async fn standby_guard(state: AppState) {
             for (_, um) in state.list_upload_managers() {
                 for t in um.get_all_tasks().await {
                     let running = matches!(t.status, UploadTaskStatus::Uploading | UploadTaskStatus::CheckingRapid);
-                    if running && is_external(&t.local_path) && um.pause_task(&t.id, true).await.is_ok() {
-                        info!("主机进入待机，暂停外接盘上的上传: {}", t.local_path.display());
+                    if running && !standby_ok(&t.local_path) && um.pause_task(&t.id, true).await.is_ok() {
+                        info!("主机进入待机，暂停待机时不能继续的上传: {}", t.local_path.display());
                         uploads.push((t.id, t.local_path));
                     }
                 }
             }
             continue;
         }
-        // 醒了：外接盘回来了才恢复，没回来下一轮再看
-        if !downloads.is_empty() && downloads.iter().all(|(_, p)| external_ready(p)) {
+        // 醒了：盘回来了才恢复，没回来下一轮再看
+        if !downloads.is_empty() && downloads.iter().all(|(_, p)| ready(p)) {
             for (id, _) in downloads.drain(..) {
                 if let Some((_, dm)) = state.find_download_manager_for_task(&id).await {
                     let r = dm.resume_task(&id).await;
@@ -1016,7 +1019,7 @@ async fn standby_guard(state: AppState) {
                 }
             }
         }
-        if !uploads.is_empty() && uploads.iter().all(|(_, p)| external_ready(p)) {
+        if !uploads.is_empty() && uploads.iter().all(|(_, p)| ready(p)) {
             for (id, _) in uploads.drain(..) {
                 for (_, um) in state.list_upload_managers() {
                     if um.resume_task(&id).await.is_ok() {

@@ -92,9 +92,9 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// 正在解压到的文件夹（解压期间不许删除 / 改名 / 移走）
     pub dest: Mutex<Option<PathBuf>>,
-    /// 压缩包或目标在 USB / 扩展盘上（见 downloader::scheduler::EXTERNAL_ROUNDS）
-    external: AtomicBool,
-    /// 因主机待机停下（外接盘上的解压，见 downloader::scheduler::external_quiet）
+    /// 压缩包或目标所在的盘待机时不能继续（见 common::storage::standby_ok），主机往待机走时要停
+    stop_on_standby: AtomicBool,
+    /// 因主机待机停下（见 common::storage::must_stop）
     standby: AtomicBool,
     /// 用户点了取消（待机停下时 cancel 也会被置上，靠这个区分）
     user_cancel: AtomicBool,
@@ -119,12 +119,13 @@ impl Progress {
 
     /// 解压期间同样阻止自动待机（见 downloader::scheduler::TRANSFER_ROUNDS）
     fn tick(&self) {
-        use crate::downloader::scheduler::{EXTERNAL_ROUNDS, TRANSFER_ROUNDS};
+        use crate::common::storage::NO_STANDBY_ROUNDS;
+        use crate::downloader::scheduler::TRANSFER_ROUNDS;
         TRANSFER_ROUNDS.fetch_add(1, Ordering::Relaxed);
-        if self.external.load(Ordering::Relaxed) {
-            EXTERNAL_ROUNDS.fetch_add(1, Ordering::Relaxed);
+        if self.stop_on_standby.load(Ordering::Relaxed) {
+            NO_STANDBY_ROUNDS.fetch_add(1, Ordering::Relaxed);
             // 主机往待机走：停下解压、关掉文件（rar 由 UnRAR 看 cancel 停）
-            if crate::downloader::scheduler::POWER_QUIET.load(Ordering::Relaxed) {
+            if crate::common::storage::POWER_QUIET.load(Ordering::Relaxed) {
                 self.standby.store(true, Ordering::Relaxed);
                 self.cancel.store(true, Ordering::Relaxed);
             }
@@ -178,8 +179,8 @@ pub fn extract(archive: &Path, into: Option<(&Path, &str)>, password: Option<&st
     };
     fs::create_dir(&dest)?;
     *p.dest.lock().unwrap() = Some(dest.clone());
-    let external = crate::downloader::scheduler::is_external;
-    p.external.store(external(archive) || external(&dest), Ordering::Relaxed);
+    let ok = crate::common::storage::standby_ok;
+    p.stop_on_standby.store(!(ok(archive) && ok(&dest)), Ordering::Relaxed);
     let result = match kind {
         Kind::Zip => extract_zip(archive, &dest, password, p),
         Kind::SevenZ => extract_7z(archive, &dest, password, p),
@@ -187,7 +188,7 @@ pub fn extract(archive: &Path, into: Option<(&Path, &str)>, password: Option<&st
     };
     match result {
         Ok(()) => Ok(dest),
-        // 待机停下的先不删：外接盘这时正要断开，唤醒后由调用方删掉再重解
+        // 待机停下的先不删：这个盘这时正要断开，唤醒后由调用方删掉再重解
         Err(Error::Standby) => Err(Error::Standby),
         Err(e) => {
             discard(&dest);
