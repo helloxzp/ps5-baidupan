@@ -77,10 +77,12 @@ pub async fn create_folder_download(
     );
 
     // 如果未指定策略，从 AppConfig 读取默认值
-    let conflict_strategy = req.conflict_strategy.or_else(|| {
-        let config = app_state.config.blocking_read();
-        Some(config.conflict_strategy.default_download_strategy)
-    });
+    // 注意：必须用异步 read().await，不能用 blocking_read()——在 tokio 异步上下文里
+    // 调 blocking_read() 会 panic（Cannot block within a runtime），进而崩掉进程。
+    let conflict_strategy = match req.conflict_strategy {
+        Some(s) => Some(s),
+        None => Some(app_state.config.read().await.conflict_strategy.default_download_strategy),
+    };
 
     // 🔥 解析 effective_uid
     // 优先使用前端显式 `req.uid`（owner_uid alias），否则回退到 active_uid。
