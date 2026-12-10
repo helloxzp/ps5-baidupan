@@ -71,6 +71,7 @@ pub fn init() {
     const SYS_THR_SET_NAME: libc::c_long = 464;
     unsafe { libc::syscall(SYS_THR_SET_NAME as _, -1 as libc::c_long, c"baidu-ps5.elf".as_ptr()) };
     keep_awake_while_transferring();
+    watch_power();
     std::panic::set_hook(Box::new(|info| {
         let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
@@ -252,6 +253,32 @@ extern "C" {
     fn sceSystemServicePowerTick() -> libc::c_int;
     /// 请求待机时让主处理器保持在 MAIN_ON_STANDBY，参数是请求的名字；请求会自己过期，要定时续
     fn sceSystemStateMgrRequestToKeepMainOnStandby(name: *const libc::c_char) -> libc::c_int;
+    /// 返回当前电源状态（13.60 实测是返回值，不是写进 out）：0x3E8 WORKING、0x1F4 MAIN_ON_STANDBY、0x12C SUSPEND_ON_GOING
+    fn sceSystemStateMgrGetCurrentState(out: *mut u32) -> libc::c_int;
+}
+
+/// 每 2 秒看一次电源状态，维护 POWER_QUIET：待机的那两种状态、或刚唤醒不到一分钟时为真，
+/// 外接盘上的任务据此停下 / 等外接盘回来再恢复
+fn watch_power() {
+    use baidu_netdisk_rust::downloader::scheduler::POWER_QUIET;
+    use std::time::{Duration, Instant, SystemTime};
+    std::thread::spawn(|| {
+        let (mut mono_prev, mut real_prev) = (Instant::now(), SystemTime::now());
+        let mut woke: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let (mono, real) = (Instant::now(), SystemTime::now());
+            if resumed(mono - mono_prev, real.duration_since(real_prev).unwrap_or_default()) {
+                woke = Some(mono);
+            }
+            (mono_prev, real_prev) = (mono, real);
+            let mut st = [0u32; 16];
+            let state = unsafe { sceSystemStateMgrGetCurrentState(st.as_mut_ptr()) } as u32;
+            let standby = matches!(state, 0x1F4 | 0x12C);
+            let waking = woke.is_some_and(|w| w.elapsed() < Duration::from_secs(60));
+            POWER_QUIET.store(standby || waking, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
 }
 
 // Sony's malloc keeps freed memory and has no trim for the main heap: after a download

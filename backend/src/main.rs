@@ -922,6 +922,8 @@ async fn run() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     #[cfg(feature = "ps5")]
     ps5::listening(config.server.port);
+    #[cfg(feature = "ps5")]
+    tokio::spawn(standby_guard(app_state.clone()));
 
     // 🔥 所有管理器初始化完成后再打印日志，前端访问时一切就绪
     info!("服务器启动在: http://{}", addr);
@@ -969,4 +971,60 @@ async fn run() -> anyhow::Result<()> {
     info!("应用已安全退出");
 
     Ok(())
+}
+
+/// 主机往待机走时（POWER_QUIET），把读写 USB / 扩展盘的下载、上传真正暂停（关掉文件和连接）：待机时外接盘
+/// 会断开，唤醒时还开着它上面的文件会让主机卡死（12-10 黑匣子 + vshlog 实测）。唤醒、外接盘重新挂上能读
+/// 之后，再恢复这些任务。只动这里暂停的，用户自己暂停的不碰。内置硬盘上的任务照常进行。
+#[cfg(feature = "ps5")]
+async fn standby_guard(state: AppState) {
+    use baidu_netdisk_rust::downloader::scheduler::{external_ready, is_external, POWER_QUIET};
+    use baidu_netdisk_rust::downloader::TaskStatus;
+    use baidu_netdisk_rust::uploader::task::UploadTaskStatus;
+    use std::path::PathBuf;
+    let mut downloads: Vec<(String, PathBuf)> = Vec::new();
+    let mut uploads: Vec<(String, PathBuf)> = Vec::new();
+    loop {
+        // 从进入待机到睡下只有 ~13 秒，查得勤一点
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if POWER_QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            for (_, dm) in state.list_download_managers() {
+                for t in dm.get_all_tasks().await {
+                    if t.status == TaskStatus::Downloading && is_external(&t.local_path) && dm.pause_task(&t.id, true).await.is_ok() {
+                        info!("主机进入待机，暂停外接盘上的下载: {}", t.local_path.display());
+                        downloads.push((t.id, t.local_path));
+                    }
+                }
+            }
+            for (_, um) in state.list_upload_managers() {
+                for t in um.get_all_tasks().await {
+                    let running = matches!(t.status, UploadTaskStatus::Uploading | UploadTaskStatus::CheckingRapid);
+                    if running && is_external(&t.local_path) && um.pause_task(&t.id, true).await.is_ok() {
+                        info!("主机进入待机，暂停外接盘上的上传: {}", t.local_path.display());
+                        uploads.push((t.id, t.local_path));
+                    }
+                }
+            }
+            continue;
+        }
+        // 醒了：外接盘回来了才恢复，没回来下一轮再看
+        if !downloads.is_empty() && downloads.iter().all(|(_, p)| external_ready(p)) {
+            for (id, _) in downloads.drain(..) {
+                if let Some((_, dm)) = state.find_download_manager_for_task(&id).await {
+                    let r = dm.resume_task(&id).await;
+                    info!("唤醒后恢复下载 {}: {:?}", id, r.is_ok());
+                }
+            }
+        }
+        if !uploads.is_empty() && uploads.iter().all(|(_, p)| external_ready(p)) {
+            for (id, _) in uploads.drain(..) {
+                for (_, um) in state.list_upload_managers() {
+                    if um.resume_task(&id).await.is_ok() {
+                        info!("唤醒后恢复上传 {}", id);
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }

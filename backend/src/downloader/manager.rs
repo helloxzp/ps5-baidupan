@@ -702,6 +702,8 @@ impl DownloadManager {
         conflict_strategy: Option<crate::uploader::conflict::DownloadConflictStrategy>,
         owner_uid_override: Option<crate::auth::Uid>,
     ) -> Result<String> {
+        // M.2 扩展存储：落盘改到 /mnt/original_m2，待机继续下载（见 common::storage）
+        let local_path = crate::common::storage::m2_physical(&local_path);
         // effective_uid 在 task 创建前就确定：
         // task / 持久化 / Created event 全部用 effective_uid，根除事后 override 竞态。
         let effective_uid = owner_uid_override.unwrap_or(self.owner_uid);
@@ -817,7 +819,7 @@ impl DownloadManager {
             task_id: task_id.clone(),
             fs_id,
             remote_path,
-            local_path: final_local_path.to_string_lossy().to_string(),
+            local_path: crate::common::storage::m2_view(&final_local_path).to_string_lossy().to_string(),
             total_size,
             group_id,
             is_backup: false,
@@ -6501,7 +6503,7 @@ impl DownloadManager {
             task_id: task_id.clone(),
             fs_id,
             remote_path,
-            local_path: final_local_path.to_string_lossy().to_string(),
+            local_path: crate::common::storage::m2_view(&final_local_path).to_string_lossy().to_string(),
             total_size,
             group_id: None,
             is_backup: true,

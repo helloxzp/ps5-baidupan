@@ -57,7 +57,8 @@ pub struct FolderDownload {
     pub name: String,
     /// 网盘根路径
     pub remote_root: String,
-    /// 本地根路径
+    /// 本地根路径（返回给前端时 /mnt/original_m2 显示成 /mnt/ext1）
+    #[serde(serialize_with = "crate::common::storage::serialize_view")]
     pub local_root: PathBuf,
     /// 状态
     pub status: FolderStatus,

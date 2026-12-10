@@ -104,7 +104,28 @@ pub async fn start_extract(
     let password = req.password.filter(|p| !p.is_empty());
     tokio::task::spawn_blocking(move || {
         // 不提优先级（不要 nice -20）：-20 下的大量磁盘读写两次赶上 PS5 死机，而解压主线程只用 ~20% CPU，提了也不快。
-        let result = archive::extract(&path, Some((&dir, &folder)), password.as_deref(), &progress);
+        let mut result = archive::extract(&path, Some((&dir, &folder)), password.as_deref(), &progress);
+        // 主机待机时停下的：唤醒、外接盘回来后删掉解了一半的文件夹，从头再解（不在待机中途碰外接盘）
+        while matches!(result, Err(archive::Error::Standby)) && !progress.cancel_requested() {
+            tracing::info!("解压因主机待机停下，等唤醒后重新解压: {}", path.display());
+            while !(crate::downloader::scheduler::external_ready(&path) && crate::downloader::scheduler::external_ready(&dir))
+                && !progress.cancel_requested()
+            {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            if progress.cancel_requested() {
+                if let Some(dest) = progress.dest.lock().unwrap().take() {
+                    let _ = crate::filesystem::delete::delete(&dest);
+                }
+                result = Err(archive::Error::Cancelled);
+                break;
+            }
+            if let Some(dest) = progress.dest.lock().unwrap().take() {
+                let _ = crate::filesystem::delete::delete(&dest);
+            }
+            progress.restart();
+            result = archive::extract(&path, Some((&dir, &folder)), password.as_deref(), &progress);
+        }
         let mut jobs = JOBS.lock().unwrap();
         let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else { return };
         match result {
@@ -156,7 +177,7 @@ pub async fn cancel_job(Path(id): Path<String>) -> Json<ApiResponse<String>> {
     let jobs = JOBS.lock().unwrap();
     match jobs.iter().find(|j| j.id == id && j.status == "running") {
         Some(j) => {
-            j.progress.cancel.store(true, Ordering::Relaxed);
+            j.progress.request_cancel();
             Json(ApiResponse::success("cancelling".to_string()))
         }
         None => Json(ApiResponse::error(404, "没有这个进行中的解压任务".to_string())),

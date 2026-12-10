@@ -52,6 +52,80 @@ pub fn zh_err(e: &std::io::Error) -> String {
     s.to_string()
 }
 
+/// 存储路径统一处理。外接 M.2 扩展存储是两层挂载：/mnt/original_m2 是原始挂载，
+/// /mnt/ext1 是叠在它上面的沙盒视图，物理同一批文件。待机时系统只卸沙盒、原始挂载一直在；
+/// 攥着沙盒里的文件进待机会让 M.2 非正常断开、唤醒卡死（12-10 分析 + 实测）。
+/// - m2_physical：要打开读写的落盘路径（下载）→ 原始挂载；路径一改 scheduler::is_external 返回 false，
+///   按内置盘处理（请求待机保持、待机不暂停），12-10 实测待机 12 分半照常全速下载约 30 GB。USB 盘不变。
+/// - m2_view：给只认下载目录的地方（本地文件、解压、安装、文件操作）用 → 沙盒视图。
+pub mod storage {
+    use std::path::{Path, PathBuf};
+
+    const M2_VIEW: &str = "/mnt/ext1";
+    const M2_PHYSICAL: &str = "/mnt/original_m2";
+
+    /// /mnt/ext1/... → /mnt/original_m2/...（原始挂载存在时；非 PS5 原样）
+    pub fn m2_physical(path: &Path) -> PathBuf {
+        swap_prefix(path, M2_VIEW, M2_PHYSICAL, Path::new(M2_PHYSICAL).is_dir())
+    }
+
+    /// /mnt/original_m2/... → /mnt/ext1/...
+    pub fn m2_view(path: &Path) -> PathBuf {
+        swap_prefix(path, M2_PHYSICAL, M2_VIEW, true)
+    }
+
+    /// serde serialize_with：任务路径返回给前端时统一显示 /mnt/ext1（任务结构体只用于接口，不用于持久化）
+    pub fn serialize_view<S: serde::Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&m2_view(path), s)
+    }
+
+    fn swap_prefix(path: &Path, from: &str, to: &str, enabled: bool) -> PathBuf {
+        match path.strip_prefix(from) {
+            Ok(rest) if enabled && rest.as_os_str().is_empty() => PathBuf::from(to),
+            Ok(rest) if enabled => Path::new(to).join(rest),
+            _ => path.to_path_buf(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn m2_prefix_swap() {
+            let (v, p) = (M2_VIEW, M2_PHYSICAL);
+            // 原始挂载不存在（非 PS5）：原样
+            assert_eq!(swap_prefix(Path::new("/mnt/ext1/download/a.bin"), v, p, false), PathBuf::from("/mnt/ext1/download/a.bin"));
+            // 存在：只改 /mnt/ext1 开头的，/mnt/ext10、USB、内置盘不动
+            assert_eq!(swap_prefix(Path::new("/mnt/ext1/download/a.bin"), v, p, true), PathBuf::from("/mnt/original_m2/download/a.bin"));
+            assert_eq!(swap_prefix(Path::new("/mnt/ext1"), v, p, true), PathBuf::from("/mnt/original_m2"));
+            assert_eq!(swap_prefix(Path::new("/mnt/ext10/x"), v, p, true), PathBuf::from("/mnt/ext10/x"));
+            assert_eq!(swap_prefix(Path::new("/mnt/usb0/y"), v, p, true), PathBuf::from("/mnt/usb0/y"));
+            assert_eq!(swap_prefix(Path::new("/data/x"), v, p, true), PathBuf::from("/data/x"));
+            // 反向
+            assert_eq!(m2_view(Path::new("/mnt/original_m2/download/a.bin")), PathBuf::from("/mnt/ext1/download/a.bin"));
+            assert_eq!(m2_view(Path::new("/mnt/ext1/download/a.bin")), PathBuf::from("/mnt/ext1/download/a.bin"));
+            // 改写后不算外接盘（待机保持、不暂停）；USB 仍算
+            use crate::downloader::scheduler::is_external;
+            assert!(!is_external(Path::new("/mnt/original_m2/download/a.bin")));
+            assert!(is_external(Path::new("/mnt/usb0/y")));
+        }
+
+        #[test]
+        fn serialize_shows_view_path() {
+            #[derive(serde::Serialize)]
+            struct T {
+                #[serde(serialize_with = "serialize_view")]
+                p: PathBuf,
+            }
+            let j = serde_json::to_string(&T { p: "/mnt/original_m2/download/x".into() }).unwrap();
+            assert_eq!(j, r#"{"p":"/mnt/ext1/download/x"}"#);
+            let j = serde_json::to_string(&T { p: "/data/x".into() }).unwrap();
+            assert_eq!(j, r#"{"p":"/data/x"}"#);
+        }
+    }
+}
+
 #[cfg(test)]
 mod zh_err_tests {
     use super::zh_err;

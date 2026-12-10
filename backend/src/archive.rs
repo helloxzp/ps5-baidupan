@@ -50,6 +50,8 @@ pub enum Error {
     UnsafePath(String),
     #[error("已取消")]
     Cancelled,
+    #[error("主机进入待机，解压已停止，唤醒后自动重新解压")]
+    Standby,
     #[error("不是支持的压缩包（zip / 7z / rar）")]
     Unsupported,
     #[error("{0}")]
@@ -67,6 +69,7 @@ impl Error {
             Error::NoSpace { .. } => "no_space",
             Error::UnsafePath(_) => "unsafe_path",
             Error::Cancelled => "cancelled",
+            Error::Standby => "standby",
             Error::Unsupported => "unsupported",
             Error::Other(_) => "failed",
         }
@@ -91,6 +94,10 @@ pub struct Progress {
     pub dest: Mutex<Option<PathBuf>>,
     /// 压缩包或目标在 USB / 扩展盘上（见 downloader::scheduler::EXTERNAL_ROUNDS）
     external: AtomicBool,
+    /// 因主机待机停下（外接盘上的解压，见 downloader::scheduler::external_quiet）
+    standby: AtomicBool,
+    /// 用户点了取消（待机停下时 cancel 也会被置上，靠这个区分）
+    user_cancel: AtomicBool,
 }
 
 impl Progress {
@@ -116,11 +123,35 @@ impl Progress {
         TRANSFER_ROUNDS.fetch_add(1, Ordering::Relaxed);
         if self.external.load(Ordering::Relaxed) {
             EXTERNAL_ROUNDS.fetch_add(1, Ordering::Relaxed);
+            // 主机往待机走：停下解压、关掉文件（rar 由 UnRAR 看 cancel 停）
+            if crate::downloader::scheduler::POWER_QUIET.load(Ordering::Relaxed) {
+                self.standby.store(true, Ordering::Relaxed);
+                self.cancel.store(true, Ordering::Relaxed);
+            }
         }
     }
 
+    /// 用户取消
+    pub fn request_cancel(&self) {
+        self.user_cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancel_requested(&self) -> bool {
+        self.user_cancel.load(Ordering::Relaxed)
+    }
+
+    /// 因待机停下后重新开始：清掉进度和停止标记
+    pub fn restart(&self) {
+        self.done.store(0, Ordering::Relaxed);
+        self.standby.store(false, Ordering::Relaxed);
+        self.cancel.store(false, Ordering::Relaxed);
+    }
+
     fn check_cancel(&self) -> Result<(), Error> {
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.standby.load(Ordering::Relaxed) {
+            Err(Error::Standby)
+        } else if self.cancel.load(Ordering::Relaxed) {
             Err(Error::Cancelled)
         } else {
             Ok(())
@@ -156,6 +187,8 @@ pub fn extract(archive: &Path, into: Option<(&Path, &str)>, password: Option<&st
     };
     match result {
         Ok(()) => Ok(dest),
+        // 待机停下的先不删：外接盘这时正要断开，唤醒后由调用方删掉再重解
+        Err(Error::Standby) => Err(Error::Standby),
         Err(e) => {
             discard(&dest);
             Err(e)

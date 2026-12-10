@@ -36,6 +36,25 @@ pub fn note_disk(path: &std::path::Path) {
     }
 }
 
+/// 主机正往待机走（电源状态不是 WORKING，或刚唤醒不到一分钟）：USB / 扩展盘的读写先停下等着，
+/// 不在主机睡下去的那几秒里碰外接盘。ps5.rs 的电源状态线程维护
+pub static POWER_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `path` 在外接盘上，且主机正往待机走：这时外接盘上的任务要停下、关掉文件（待机时外接盘会断开，
+/// 唤醒时还开着它上面的文件会让主机卡死，12-10 实测）
+pub fn external_quiet(path: &std::path::Path) -> bool {
+    is_external(path) && POWER_QUIET.load(Ordering::Relaxed)
+}
+
+/// 主机醒着、`path` 所在的外接盘已经重新挂上能读：唤醒后外接盘要过一会儿才回来，回来前不恢复任务
+pub fn external_ready(path: &std::path::Path) -> bool {
+    if POWER_QUIET.load(Ordering::Relaxed) {
+        return false;
+    }
+    let root: std::path::PathBuf = path.components().take(3).collect(); // /mnt/ext1
+    std::fs::read_dir(root).is_ok()
+}
+
 /// 配置 server.standby_mode 的当前值：0 关闭、1 自动、2 永不休眠
 /// （PS5 版的待机保持线程读它，不碰异步的配置锁）
 pub static STANDBY_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);

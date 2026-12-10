@@ -2685,6 +2685,8 @@ impl FolderDownloadManager {
         owner_uid: crate::auth::Uid,
         backup_config_id: Option<String>,
     ) -> Result<String> {
+        // M.2 扩展存储：落盘改到 /mnt/original_m2，待机继续下载（见 common::storage）
+        let local_root = crate::common::storage::m2_physical(&local_root);
         let mut folder = FolderDownload::new(remote_path.clone(), local_root);
         let folder_id = folder.id.clone();
 
@@ -2861,7 +2863,7 @@ impl FolderDownloadManager {
                         folder_id: folder_id.clone(),
                         name: folder.name.clone(),
                         remote_root: folder.remote_root.clone(),
-                        local_root: folder.local_root.to_string_lossy().to_string(),
+                        local_root: crate::common::storage::m2_view(&folder.local_root).to_string_lossy().to_string(),
 
                         owner_uid: Some(folder.owner_uid.raw()),
                     })

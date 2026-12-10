@@ -52,7 +52,8 @@ pub struct DownloadTask {
     pub fs_id: u64,
     /// 网盘路径
     pub remote_path: String,
-    /// 本地保存路径
+    /// 本地保存路径（返回给前端时 /mnt/original_m2 显示成 /mnt/ext1）
+    #[serde(serialize_with = "crate::common::storage::serialize_view")]
     pub local_path: PathBuf,
     /// 文件大小
     pub total_size: u64,

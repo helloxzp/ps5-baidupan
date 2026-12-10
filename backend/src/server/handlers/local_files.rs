@@ -156,8 +156,9 @@ pub(crate) async fn download_dir(state: &AppState) -> std::path::PathBuf {
 /// 下载目录模式：规范化（解析符号链接）后须仍在下载目录内。
 /// 全盘模式：任意已存在的绝对路径，不含 `..`；不解析最后一级符号链接，
 /// 删除、改名、改权限作用在链接本身而不是它指向的地方。
+/// 下载任务落在 /mnt/original_m2（M.2 原始挂载，待机不卸）时，先映射回 /mnt/ext1 视图再判断。
 pub(crate) async fn resolve(state: &AppState, path: &str, all: bool) -> Option<std::path::PathBuf> {
-    let p = std::path::Path::new(path);
+    let p = &crate::common::storage::m2_view(std::path::Path::new(path));
     if all {
         let clean = p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
         return (clean && p.symlink_metadata().is_ok()).then(|| p.to_path_buf());
@@ -332,6 +333,9 @@ pub async fn upload_local_file(
         let mut written = 0u64;
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(std::io::Error::other)?;
+            if crate::downloader::scheduler::external_quiet(&temp) {
+                return Err(std::io::Error::other("主机进入待机，上传已中断，唤醒后请重新上传"));
+            }
             file.write_all(&chunk).await?;
             written += chunk.len() as u64;
             // 上传期间同样阻止主机自动待机
