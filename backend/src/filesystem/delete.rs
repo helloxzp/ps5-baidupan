@@ -108,10 +108,13 @@ pub fn purge(path: &Path) {
         Err(_) => Ok(()),
     };
     let mut r = remove();
-    // 别的账户建的文件（如游戏运行时 uid 1 写的存档）没权限删：提权后再删一次
-    #[cfg(feature = "ps5")]
-    if r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) && crate::server::handlers::pkg::escalate_once() {
-        tracing::info!("没有权限删除 {}，提权后重试", path.display());
+    // 别的账户建的文件（如游戏运行时 uid 1 写的存档，文件夹 755 / 700）没权限删：
+    // 提权后只靠身份还删不掉（12-10 实测），要先把整棵树改成 777 再删
+    if r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
+        #[cfg(feature = "ps5")]
+        crate::server::handlers::pkg::escalate_once();
+        tracing::info!("没有权限删除 {}，改成 777 后重试", path.display());
+        open_up(path);
         r = remove();
     }
     if let Err(e) = r {
@@ -122,9 +125,39 @@ pub fn purge(path: &Path) {
     }
 }
 
+/// 把 `path` 及其下所有内容的权限改成 777（先改文件夹本身，才能进去列出里面的东西）；符号链接不跟
+fn open_up(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = path.symlink_metadata() else { return };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777));
+    if meta.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for entry in rd.flatten() {
+                open_up(&entry.path());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 里面有别人只读的文件夹（游戏写的存档那种 500 / 700）：改成 777 后能删掉
+    #[test]
+    fn purge_opens_up_read_only_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = std::env::temp_dir().join(format!("bd-purge-ro-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("save/slot")).unwrap();
+        std::fs::write(t.join("save/slot/data"), "x").unwrap();
+        std::fs::set_permissions(t.join("save/slot"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        std::fs::set_permissions(t.join("save"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        purge(&t);
+        assert!(!t.exists(), "只读文件夹也应删掉");
+    }
 
     #[test]
     fn delete_hides_then_removes() {
