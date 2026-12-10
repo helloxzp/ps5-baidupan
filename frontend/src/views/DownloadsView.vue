@@ -685,6 +685,7 @@ const mainListDeletedAt = new Map<string, number>()
 // 🔥 WebSocket 事件订阅清理函数
 let unsubscribeDownload: (() => void) | null = null
 let unsubscribeFolder: (() => void) | null = null
+let unsubscribeTransfer: (() => void) | null = null
 let unsubscribeConnectionState: (() => void) | null = null
 // 🔥 WebSocket 连接状态
 const wsConnected = ref(false)
@@ -1858,13 +1859,18 @@ function setupWebSocketSubscriptions() {
   const wsClient = getWebSocketClient()
 
   // 🔥 订阅服务端事件（下载管理页面只订阅普通文件和文件夹，不订阅子任务）
-  wsClient.subscribe(['download:file', 'folder'])
+  wsClient.subscribe(['download:file', 'folder', 'transfer:*'])
 
   // 订阅下载事件（客户端回调）
   unsubscribeDownload = wsClient.onDownloadEvent(handleDownloadEvent)
 
   // 订阅文件夹事件（客户端回调）
   unsubscribeFolder = wsClient.onFolderEvent(handleFolderEvent)
+
+  // 转存（含分享直下）完成时下载任务才建出来，重新拉一次列表
+  unsubscribeTransfer = wsClient.onTransferEvent((e) => {
+    if (e.event_type === 'completed') refreshTasks()
+  })
 
   // 🔥 订阅连接状态变化
   unsubscribeConnectionState = wsClient.onConnectionStateChange((state: ConnectionState) => {
@@ -1899,7 +1905,7 @@ function cleanupWebSocketSubscriptions() {
   const wsClient = getWebSocketClient()
 
   // 🔥 取消服务端订阅
-  wsClient.unsubscribe(['download:file', 'folder'])
+  wsClient.unsubscribe(['download:file', 'folder', 'transfer:*'])
 
   if (unsubscribeDownload) {
     unsubscribeDownload()
@@ -1909,6 +1915,8 @@ function cleanupWebSocketSubscriptions() {
     unsubscribeFolder()
     unsubscribeFolder = null
   }
+  unsubscribeTransfer?.()
+  unsubscribeTransfer = null
   if (unsubscribeConnectionState) {
     unsubscribeConnectionState()
     unsubscribeConnectionState = null
