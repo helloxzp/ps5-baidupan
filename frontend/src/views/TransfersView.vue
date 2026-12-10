@@ -872,12 +872,26 @@ onUnmounted(() => {
 
 .file-collapse {
   margin-top: 15px;
-  border-top: 1px solid #ebeef5;
-  padding-top: 10px;
+  border: none;
+  background: #f5f7fa;
+  border-radius: 8px;
+  overflow: hidden;
+
+  :deep(.el-collapse-item__header),
+  :deep(.el-collapse-item__wrap) {
+    border: none;
+    background: transparent;
+  }
 
   :deep(.el-collapse-item__header) {
+    height: 40px;
+    padding: 0 12px;
     font-size: 13px;
     color: #666;
+  }
+
+  :deep(.el-collapse-item__content) {
+    padding: 0 12px 10px;
   }
 }
 
