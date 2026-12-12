@@ -649,9 +649,14 @@ export { Folder, FolderOpened, Document, Refresh, Loading, Delete, Upload, MoreF
   flex-shrink: 0;
 }
 
-.file-list.is-drag-over {
-  outline: 2px dashed var(--el-color-primary);
-  outline-offset: -6px;
+// 虚线框画在不滚动的外层上并压在最上面：outline 画在列表自身会被吸顶表头盖住
+.loading-host:has(> .file-list.is-drag-over)::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 2px dashed var(--el-color-primary);
+  pointer-events: none;
+  z-index: 10;
 }
 
 .files-container {
