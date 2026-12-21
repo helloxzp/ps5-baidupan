@@ -58,7 +58,9 @@ impl CookieLoginAuth {
     pub fn new_with_proxy(proxy_config: Option<&ProxyConfig>) -> Result<Self> {
         let mut builder = Client::builder()
             .cookie_store(false)
-            .user_agent(USER_AGENT);
+            .user_agent(USER_AGENT)
+            // 百度域名走国内 DNS（主机设了国外 DNS 时会被解析到海外节点）
+            .dns_resolver(crate::common::dns_cache::RESOLVER.clone());
 
         if let Some(proxy) = proxy_config {
             builder = proxy.apply_to_builder(builder)?;

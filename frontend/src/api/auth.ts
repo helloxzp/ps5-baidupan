@@ -60,7 +60,8 @@ export interface QRCodeStatus {
  * 生成登录二维码
  */
 export async function generateQRCode(): Promise<QRCode> {
-  const response = (await apiClient.post('/auth/qrcode/generate')) as ApiResponse<QRCode>
+  // 后端失败会整体重试最多 3 次（每次最多约 20 秒），默认 10 秒超时会提前放弃
+  const response = (await apiClient.post('/auth/qrcode/generate', null, { timeout: 70000 })) as ApiResponse<QRCode>
   if (response.code !== 0 || !response.data) {
     throw new Error(response.message || '生成二维码失败')
   }

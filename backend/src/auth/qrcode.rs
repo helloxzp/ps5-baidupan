@@ -30,7 +30,17 @@ impl QRCodeAuth {
     pub fn new_with_proxy(proxy_config: Option<&ProxyConfig>) -> Result<Self> {
         let mut builder = Client::builder()
             .cookie_store(true)
-            .user_agent(USER_AGENT);
+            // UA 不能换：网盘客户端要和登录时的 UA 一致；Referer 照网页版登录页（BaiduPCS-Go 同款）
+            .user_agent(USER_AGENT)
+            .default_headers(reqwest::header::HeaderMap::from_iter([(
+                reqwest::header::REFERER,
+                reqwest::header::HeaderValue::from_static("https://pan.baidu.com/"),
+            )]))
+            // 和网盘客户端共用解析缓存
+            .dns_resolver(crate::common::dns_cache::RESOLVER.clone())
+            // 没有超时的话，百度那边卡住时生成二维码会一直挂着；状态长轮询自己设 40 秒，会覆盖这里
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(10));
 
         if let Some(proxy) = proxy_config {
             builder = proxy.apply_to_builder(builder)?;
@@ -50,6 +60,21 @@ impl QRCodeAuth {
     ///
     /// 调用百度API获取二维码sign，并下载百度生成的二维码图片
     pub async fn generate_qrcode(&self) -> Result<QRCode> {
+        // PS5 连百度时好时坏（偶尔连接被断或卡住），单次失败就整体重来，最多 3 次
+        let mut last = None;
+        for attempt in 1..=3 {
+            match self.generate_qrcode_once().await {
+                Ok(qr) => return Ok(qr),
+                Err(e) => {
+                    warn!("生成二维码第 {} 次失败: {:#}", attempt, e);
+                    last = Some(e);
+                }
+            }
+        }
+        Err(last.unwrap())
+    }
+
+    async fn generate_qrcode_once(&self) -> Result<QRCode> {
         info!("开始生成登录二维码");
 
         // 步骤1: 获取二维码sign
@@ -109,7 +134,6 @@ impl QRCodeAuth {
         let resp = self
             .client
             .get(&url)
-            .header("User-Agent", USER_AGENT)
             .send()
             .await
             .context("Failed to confirm qrcode login")?;
@@ -308,14 +332,15 @@ impl QRCodeAuth {
     /// 返回: (sign, imgurl)
     async fn fetch_qrcode_sign(&self) -> Result<(String, String)> {
         let url = format!(
-            "{}?lp={}&qrloginfrom={}&gid=xxx&callback=tangram_guid_xxx&apiver={}&tt=xxx&tpl={}&_=xxx",
-            API_GET_QRCODE, QR_LOGIN_PLATFORM, QR_LOGIN_FROM, API_VERSION, APP_TEMPLATE
+            "{}?lp={}&qrloginfrom={}&callback=tangram_guid_{t}&apiver={}&tt={t}&tpl={}&_={t}",
+            API_GET_QRCODE, QR_LOGIN_PLATFORM, QR_LOGIN_FROM, API_VERSION, APP_TEMPLATE,
+            // 和网页版 / BaiduPCS-Go 一样带真实毫秒时间戳，不发 gid=xxx 这种占位值
+            t = chrono::Utc::now().timestamp_millis()
         );
 
         let resp = self
             .client
             .get(url)
-            .header("User-Agent", USER_AGENT)
             .send()
             .await
             .context("Failed to fetch qrcode sign")?;
@@ -379,7 +404,6 @@ impl QRCodeAuth {
         let resp = self
             .client
             .get(url)
-            .header("User-Agent", USER_AGENT)
             .send()
             .await
             .context("Failed to download QR code image")?;
@@ -663,7 +687,6 @@ impl QRCodeAuth {
             .client
             .get(&url)
             .header("Cookie", format!("{}={}", COOKIE_BDUSS, bduss))
-            .header("User-Agent", USER_AGENT)
             .send()
             .await
             .context("Failed to fetch user info")?;

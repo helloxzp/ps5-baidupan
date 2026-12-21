@@ -70,7 +70,7 @@ pub async fn generate_qrcode(
             Ok(Json(ApiResponse::success(qrcode)))
         }
         Err(e) => {
-            error!("二维码生成失败: {}", e);
+            error!("二维码生成失败: {:#}", e);
             Ok(Json(ApiResponse::error(
                 500,
                 format!("Failed to generate QR code: {}", e),
@@ -610,7 +610,10 @@ pub async fn logout(State(state): State<AppState>) -> Result<impl IntoResponse, 
     // 🔥 多账号删除编排（force 契约）
     // - active_uid = Some(uid)：删除该 uid + force shutdown 所有 per-uid Manager
     // - active_uid = None：跳过（已无活跃账号）
-    if let Some(active) = *state.active_uid.read().await {
+    // 先取值、读锁当场释放：`if let` 条件里的读锁在 Rust 2021 会一直持有到块结束，
+    // 而块里 set_active_uid 要写同一把锁 → 自己等自己，退出请求永远不返回
+    let active = *state.active_uid.read().await;
+    if let Some(active) = active {
         if let Err(e) = delete_account_helper(&state, Some(active), true).await {
             error!("delete_account_helper(active) 失败: {}", e);
         }

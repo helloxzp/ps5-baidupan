@@ -145,6 +145,15 @@
             </div>
           </div>
 
+          <!-- 倒计时 + 主动刷新：紧贴二维码，手机上不会被底部小贴士栏挡住 -->
+          <div class="countdown">
+            <span>{{ countdown }}秒后自动刷新</span>
+            <el-button link type="primary" size="small" @click="refreshQRCode">
+              <el-icon><Refresh /></el-icon>
+              刷新
+            </el-button>
+          </div>
+
           <!-- 扫码提示 -->
           <div class="scan-tips">
             <div v-if="!isScanned" class="tip-item">
@@ -177,10 +186,6 @@
             </div>
           </div>
 
-          <!-- 倒计时 -->
-          <div class="countdown">
-            <span>{{ countdown }}秒后自动刷新</span>
-          </div>
         </div>
       </div>
 
@@ -467,8 +472,11 @@ onUnmounted(() => {
 .login-container {
   display: flex;
   justify-content: center;
-  align-items: center;
-  min-height: 100vh;
+  // #app 是一屏高且 overflow: hidden，登录页自己滚；卡片用 margin: auto 居中，
+  // 内容超出一屏时从顶部开始而不是被 align-items: center 裁掉上半截
+  align-items: flex-start;
+  height: 100vh;
+  overflow-y: auto;
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
   position: relative;
 }
@@ -840,6 +848,7 @@ onUnmounted(() => {
 .login-card {
   width: 100%;
   max-width: 480px;
+  margin: auto 0;
   padding: 40px;
   background: white;
   border-radius: 16px;
@@ -872,8 +881,20 @@ onUnmounted(() => {
   min-height: 400px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start; // 二维码贴着上面的切换条，不在 400px 里上下居中
   align-items: center;
+
+  // 加载中 / 出错：占二维码那块正方形的位置，在里面居中
+  > .loading,
+  > .error-state {
+    width: 100%;
+    max-width: 280px;
+    aspect-ratio: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+  }
 }
 
 .loading {
@@ -904,8 +925,12 @@ onUnmounted(() => {
 
 .qrcode-image {
   position: relative;
-  width: 280px;
-  height: 280px;
+  // 窄屏时跟上面的登录方式切换条同宽（固定 280px 会比卡片内容区还宽）
+  width: 100%;
+  max-width: 280px;
+  height: auto; // 上面手机样式里的固定高度会把框压扁，交给宽高比
+  aspect-ratio: 1;
+  box-sizing: border-box;
   padding: 20px;
   background: white;
   border: 2px solid #e0e0e0;
@@ -1056,7 +1081,11 @@ onUnmounted(() => {
 }
 
 .countdown {
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: -12px 0 12px; // 紧贴二维码（图片自带 20px 下边距）
   font-size: 13px;
   color: #999;
 }
@@ -1078,6 +1107,11 @@ onUnmounted(() => {
 }
 
 /* ===== 登录方式 Tab ===== */
+// 添加账号模式的横幅：往上收一点（标题区自带 40px 下边距），和下面的切换条隔开
+.add-account-banner {
+  margin: -20px 0 16px;
+}
+
 .login-tabs {
   display: flex;
   gap: 0;

@@ -46,6 +46,14 @@ impl Resolve for CachedResolver {
         }
         let this = RESOLVER.clone();
         Box::pin(async move {
+            // 百度的域名先问国内公共 DNS：主机若设了国外 DNS（1.1.1.1 等），passport.baidu.com
+            // 会被解析到海外节点 45.113.x，从国内连过去经常超时，二维码要等十几秒甚至失败
+            if is_baidu(&host) {
+                if let Some(found) = doh_lookup(&host).await {
+                    this.put(host, found.clone());
+                    return Ok(Box::new(found.into_iter()) as Addrs);
+                }
+            }
             let looked = tokio::net::lookup_host((host.clone(), 0u16)).await;
             match looked {
                 Ok(found) => {
@@ -65,9 +73,60 @@ impl Resolve for CachedResolver {
     }
 }
 
+fn is_baidu(host: &str) -> bool {
+    ["baidu.com", "baidupcs.com", "bdstatic.com"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// 国内公共 DNS 的 HTTPS 查询（JSON 接口，用 IP 访问不用先解析）：阿里，不通再试腾讯 DNSPod。
+/// 都失败返回 None，退回系统解析。
+async fn doh_lookup(host: &str) -> Option<Vec<SocketAddr>> {
+    static CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
+        reqwest::Client::builder().timeout(Duration::from_secs(3)).no_proxy().build().ok()
+    });
+    let client = CLIENT.as_ref()?;
+    for server in ["223.5.5.5", "1.12.12.12"] {
+        let url = format!("https://{server}/resolve?name={host}&type=1");
+        let Ok(resp) = client.get(&url).send().await else { continue };
+        let Ok(json) = resp.json::<serde_json::Value>().await else { continue };
+        let addrs = parse_doh(&json);
+        if !addrs.is_empty() {
+            return Some(addrs);
+        }
+    }
+    None
+}
+
+/// 取 Answer 里的 A 记录（type 1），跳过 CNAME
+fn parse_doh(json: &serde_json::Value) -> Vec<SocketAddr> {
+    json["Answer"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["type"] == 1)
+        .filter_map(|a| a["data"].as_str()?.parse::<std::net::IpAddr>().ok())
+        .map(|ip| SocketAddr::new(ip, 0))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_baidu_hosts_and_parses_doh() {
+        assert!(is_baidu("passport.baidu.com"));
+        assert!(is_baidu("d.pcs.baidu.com"));
+        assert!(!is_baidu("notbaidu.com"));
+        assert!(!is_baidu("example.com"));
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"Status":0,"Answer":[{"type":5,"data":"passport.n.shifen.com."},{"type":1,"data":"180.97.108.49"},{"type":1,"data":"180.97.108.144"}]}"#,
+        )
+        .unwrap();
+        let got: Vec<String> = parse_doh(&json).iter().map(|a| a.ip().to_string()).collect();
+        assert_eq!(got, ["180.97.108.49", "180.97.108.144"]);
+    }
 
     #[tokio::test]
     async fn resolves_and_caches() {
